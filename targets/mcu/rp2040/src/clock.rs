@@ -10,6 +10,7 @@
 use embassy_rp::clocks::{ClockConfig, PllConfig, RoscConfig, RoscRange, XoscConfig};
 
 use dagon_mcu_common::link::Kind;
+use dagon_mcu_common::text::same;
 
 /// One PLL's dividers (RP2040 datasheet section 2.18.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,21 +39,6 @@ pub struct Setup {
     pub out_hz: u32,
     /// The crystal and its PLLs; none: the ring oscillator.
     pub crystal: Option<Crystal>,
-}
-
-const fn same(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut i = 0;
-    while i < a.len() {
-        if a[i] != b[i] {
-            return false;
-        }
-        i += 1;
-    }
-    true
 }
 
 const fn field(pll: &[(&str, u32)], name: &str) -> Option<u32> {

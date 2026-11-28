@@ -1,5 +1,28 @@
 //! The node's image target tag, set per node at build time.
 
+/// This node's image target tag, from `DAGON_TARGET_TAG` at build time
+/// (empty if unset). The boot core accepts only images with this tag, and
+/// the node's agent announces it; a generated project sets it in its
+/// `.cargo/config.toml`. Up to 16 ASCII characters.
+pub const TARGET_TAG: &str = match option_env!("DAGON_TARGET_TAG") {
+    Some(t) => t,
+    None => "",
+};
+
+/// This node's [`TARGET_TAG`], checked at compile time in the crate that
+/// uses it: an app built without a valid `DAGON_TARGET_TAG` (empty, longer
+/// than 16 characters, not printable ASCII) fails to build, like its boot
+/// core does.
+#[macro_export]
+macro_rules! __target_tag {
+    () => {{
+        const _: [u8; 16] = $crate::tag::checked_tag($crate::tag::TARGET_TAG);
+        $crate::tag::TARGET_TAG
+    }};
+}
+
+pub use __target_tag as target_tag;
+
 /// The 16-byte header field for `tag`. Fails (at compile time in a const)
 /// if `tag` is empty, longer than 16 bytes or not printable ASCII, so a
 /// boot core is never built without its node's tag.

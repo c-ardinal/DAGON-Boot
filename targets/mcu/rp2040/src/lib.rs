@@ -86,26 +86,9 @@ pub mod watchdog;
 #[cfg(feature = "hal")]
 pub use node::{BoardCore, BoardDef};
 
-/// This node's image target tag, from `DAGON_TARGET_TAG` at build time
-/// (empty if unset). The boot core accepts only images with this tag, and
-/// the node's agent announces it; a generated project sets it in its
-/// `.cargo/config.toml`. Up to 16 ASCII characters.
-pub const TARGET_TAG: &str = match option_env!("DAGON_TARGET_TAG") {
-    Some(t) => t,
-    None => "",
-};
-
-/// This node's [`TARGET_TAG`], checked at compile time in the crate that
-/// uses it: an app built without a valid `DAGON_TARGET_TAG` (empty, longer
-/// than 16 characters, not printable ASCII) fails to build, like its boot
-/// core does.
-#[macro_export]
-macro_rules! target_tag {
-    () => {{
-        const _: [u8; 16] = $crate::tag::checked_tag($crate::TARGET_TAG);
-        $crate::TARGET_TAG
-    }};
-}
+/// This node's image target tag ([`tag::TARGET_TAG`]) and the macro an app
+/// takes it with, checked at compile time ([`tag::target_tag`]).
+pub use dagon_mcu_common::tag::{target_tag, TARGET_TAG};
 
 /// The slot this image is linked for (A, or B with `slot-b`): an app's
 /// APP slot, or the boot core's boot core slot.

@@ -48,11 +48,11 @@ use crate::{
 };
 use dagon_agent::{reply_status, Agent, TrialPolicy, NO_ADDR};
 use dagon_ed25519::Ed25519Compact;
-use dagon_events::{Published, Watchdog as Periods};
+use dagon_events::Watchdog as Periods;
 use dagon_mcu_common::link::Link as DagonLink;
 pub use dagon_node::hooks::BoardExtension;
 pub use dagon_node::hooks::{always, App, AppEvents, Confirm, NodeChain, SelfCheck};
-use dagon_node::hooks::{node_chain, run_start, Events, Taken};
+use dagon_node::hooks::{node_chain, published, run_start, Events, Taken};
 use dagon_port::{BootSelectV, Reset, Watchdog};
 use dagon_proto::payload::SlotState;
 use embassy_executor::{SendSpawner, Spawner};
@@ -215,13 +215,7 @@ pub fn start(
         EspClock.now_us()
     };
     let periods = Periods::new(TRIAL_WDT_MS, CONFIRMED_WDT_MS);
-    #[cfg(feature = "masked-time")]
-    let made = Published::timed(dagon_node::masked_time::ring_timing(|| {
-        embassy_time::Instant::now().as_micros()
-    }));
-    #[cfg(not(feature = "masked-time"))]
-    let made = Published::new();
-    let events = EVENTS.init(made);
+    let events = EVENTS.init(published(|| embassy_time::Instant::now().as_micros()));
     let board = p.board_extension.take();
     let (chain, events) = node_chain(
         events,

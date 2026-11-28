@@ -309,7 +309,9 @@ fn the_relaying_node_says_what_it_serves_and_reads_before_it_acts() {
 
     // The requester's HELLO names the smallest payload a link offers: an
     // answer that would not fit it is refused before a port is used,
-    // I2C_RAW by the bytes it asks to read, RELAY by the tunnel.
+    // I2C_RAW by the bytes it asks to read. RELAY is held against the
+    // link it came in on (its sender holds the end node's frame against
+    // what it takes), past the tunnel CAPS says for the requester.
     pc.subctl(&mut relay, nrst::PULSE, boot0::HIGH);
     let floor = max_payload::SMALLEST;
     let said = HelloReq {
@@ -355,14 +357,18 @@ fn the_relaying_node_says_what_it_serves_and_reads_before_it_acts() {
             .encode(b)
         })
     };
-    let (st, _) = pc.ask(&mut relay, Cmd::Relay, &over(&inner(tunnel + 1)));
-    assert_eq!((st, relay.bus.ops), (Status::Arg, ops), "over the tunnel");
-    // At the ceiling both use the port.
+    let link = Relay::tunnel_mtu(max_payload::USB, max_payload::I2C);
+    let (st, _) = pc.ask(&mut relay, Cmd::Relay, &over(&inner(link + 1)));
+    assert_eq!((st, relay.bus.ops), (Status::Arg, ops), "over the link");
+    // At the ceiling I2C_RAW uses the port, and RELAY up to the link.
     let (st, read) = pc.ask(&mut relay, Cmd::I2cRaw, &raw(most));
     assert_eq!((st, read.len()), (Status::Ok, usize::from(most)));
-    let (st, _) = pc.ask(&mut relay, Cmd::Relay, &over(&inner(tunnel)));
-    assert_ne!(st, Status::Arg);
-    assert!(relay.bus.ops > ops);
+    for len in [tunnel + 1, link] {
+        let ops = relay.bus.ops;
+        let (st, _) = pc.ask(&mut relay, Cmd::Relay, &over(&inner(len)));
+        assert_ne!(st, Status::Arg);
+        assert!(relay.bus.ops > ops);
+    }
 
     // A relaying node with no node on its recovery lines serves RELAY,
     // PEERS and UART_RAW alone of the relay's commands.

@@ -1080,7 +1080,10 @@ fn the_relay_says_what_it_serves_and_reads_before_it_acts() {
         // The requester says in its HELLO that it takes the smallest
         // payload a link offers. From then on an answer that would not fit
         // it is refused before a link is used: I2C_RAW by the bytes it
-        // asks to read, RELAY by the tunnel, which CAPS now says smaller.
+        // asks to read. CAPS says the tunnel for it smaller; RELAY itself
+        // is held against the link it came in on, whose sender (the PC or
+        // the relay before) holds the end node's frame against what it
+        // takes.
         let floor = max_payload::SMALLEST;
         let n = hello_request(floor, 2, &mut req).unwrap();
         let (f, _) = Frame::decode(&req[..n], max_payload::USB).unwrap();
@@ -1100,20 +1103,22 @@ fn the_relay_says_what_it_serves_and_reads_before_it_acts() {
             finish(&mut f, 0, 0x5A, 0x7F, len - frame_len(0)).unwrap();
             f
         };
+        let link = RelayReq::tunnel_mtu(max_payload::USB, max_payload::I2C);
         assert_eq!(
-            pc.relay(BUS, NODE_I2C_ADDR, 300, &inner(tunnel + 1))
-                .await
-                .0,
+            pc.relay(BUS, NODE_I2C_ADDR, 300, &inner(link + 1)).await.0,
             dagon_proto::Status::Arg
         );
         assert_eq!(reached.get(), 3, "neither reached the link");
-        // At the ceiling both go out.
+        // At the ceiling I2C_RAW goes out, and RELAY up to its link's
+        // tunnel, past the one CAPS says for the requester.
         assert_eq!(pc.raw(most, &[]).await.0, dagon_proto::Status::Timeout);
-        assert_eq!(
-            pc.relay(BUS, NODE_I2C_ADDR, 300, &inner(tunnel)).await.0,
-            dagon_proto::Status::Timeout
-        );
-        assert_eq!(reached.get(), 5);
+        for len in [tunnel + 1, link] {
+            assert_eq!(
+                pc.relay(BUS, NODE_I2C_ADDR, 300, &inner(len)).await.0,
+                dagon_proto::Status::Timeout
+            );
+        }
+        assert_eq!(reached.get(), 6);
     };
     let serving = async move {
         serve(relay, up).await;
@@ -1539,7 +1544,7 @@ fn a_route_goes_on_as_one_relay_of_the_same_frame() {
         requests: &requests,
         replies: &replies,
         frame: Vec::new(),
-        max: max_payload::USB,
+        max: max_payload::I2C,
     };
     let pc = Pc {
         requests: &requests,
@@ -1548,12 +1553,22 @@ fn a_route_goes_on_as_one_relay_of_the_same_frame() {
     };
     let got: RefCell<Vec<Vec<u8>>> = RefCell::new(Vec::new());
     let mode = Cell::new(Next::Answers);
+    // A relay in the middle of a route on I2C links: the largest inner
+    // frame the RELAY on to the next relay carries.
+    let len = RelayReq::forward_mtu(max_payload::I2C, max_payload::I2C, 1);
     let inner = {
-        let mut f = vec![0u8; frame_len(4)];
-        finish(&mut f, 0, 9, Cmd::Status as u8, 4).unwrap();
+        let mut f = vec![0u8; len];
+        finish(&mut f, 0, 9, Cmd::Status as u8, len - frame_len(0)).unwrap();
         f
     };
     let scenario = async {
+        // The PC opened it through the relay before, naming the payload
+        // that tunnel carries: less than its link. RELAY is held against
+        // the link, so the route loses no frame to it.
+        let mut req = [0u8; 32];
+        let n = hello_request(max_payload::I2C - 21, 1, &mut req).unwrap();
+        let (f, _) = Frame::decode(&req[..n], max_payload::USB).unwrap();
+        assert_eq!(pc.ask(Cmd::Hello, f.payload).await.0, Status::Ok);
         let route = [7, 0x33];
         let (s, body) = pc.relay_along(BUS, 0x21, 400, &route, &inner).await;
         assert_eq!((s, body), (Status::Ok, end_answer(9)));

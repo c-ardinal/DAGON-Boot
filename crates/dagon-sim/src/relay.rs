@@ -696,7 +696,8 @@ impl Serving<'_> {
                 return self.node.handle_frame(frame, self.bus.now_ms)
             }
             Ok(Req::Caps(c)) => self.caps(c, room),
-            Ok(Req::Relay(r)) => self.relay(&r, room, f.flags, f.seq),
+            // As the firmware's relay: RELAY against the link alone.
+            Ok(Req::Relay(r)) => self.relay(&r, self.ingress, f.flags, f.seq),
             Ok(Req::Peers(page)) => self.peers(page),
             Ok(Req::SubCtl(s)) => self.subctl(s),
             Ok(Req::I2cRaw(raw)) => self.i2c_raw(&raw),

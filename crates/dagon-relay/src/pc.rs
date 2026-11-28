@@ -9,9 +9,11 @@
 //! about; CAPS about any other command is the agent's.
 //!
 //! An answer is at most what the requester takes: the uplink's payload,
-//! and the one its HELLO named ([`OwnAgent::ceiling`]). That is the
-//! ingress of every tunnel, and a request whose answer would not fit it
-//! is refused before a link or a line is used.
+//! and the one its HELLO named ([`OwnAgent::ceiling`]), and a request
+//! whose answer would not fit it is refused before a link or a line is
+//! used. RELAY is held against the uplink alone: its answer goes back over
+//! that one link to the PC or to the relay before it on a route, which
+//! holds the end node's frame against what it takes in turn.
 
 use dagon_port::{Link, Nrst, SubControl};
 use dagon_proto::handler::{self, Handler};
@@ -202,7 +204,12 @@ where
             Ok(Asked::SubCtl(s)) => (self.lines(s).await, 0),
             Ok(Asked::I2cRaw(raw)) => self.i2c_raw(raw, room).await,
             Ok(Asked::UartRaw(raw)) => self.uart_raw(raw, room).await,
-            Ok(Asked::Relay(r)) => self.relay(&r, room, f.flags, f.seq).await,
+            // RELAY's answer goes back over this link alone: whoever
+            // sent it (the PC, or the relay before on a route) holds the
+            // end node's frame against what it takes. Held against the
+            // HELLO's ceiling, a relay on a route would take each hop's
+            // frame out of the tunnel again.
+            Ok(Asked::Relay(r)) => self.relay(&r, max, f.flags, f.seq).await,
             Ok(Asked::Peers(page)) => self.peers(page),
             Ok(_) => (Status::Unsupported, 0),
         };

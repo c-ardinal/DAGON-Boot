@@ -204,7 +204,12 @@ pub fn status(a: &StatusArgs) -> Res {
                     let v = block_on(host.version(to));
                     println!("{}", version_line(&id, v, port, rows));
                 }
-                Err(e) => println!("{id}: no answer ({e:?})"),
+                Err(e) => {
+                    // What the relaying node that reaches it, at any
+                    // depth, has recorded of it.
+                    let case = block_on(host.silence(to)).map_or("history unknown", |c| c.name());
+                    println!("{id}: no answer ({e:?}); {case}");
+                }
             },
             Err(why) => println!("{id}: not reachable ({why})"),
         }

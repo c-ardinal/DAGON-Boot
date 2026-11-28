@@ -186,7 +186,7 @@ fn capability_vectors() {
         &[
             (0, &[0xDA, 0x6F, 2, flags::RESP, 0x16, 0x04, 8, 0]),
             (8, &[0x00]),                 // status OK
-            (9, &[0x02, 1, 0x06]),        // field 1: request fields 1 and 2
+            (9, &[0x02, 1, 0x0E]),        // field 1: request fields 1 to 3
             (12, &[0x06, 2, 0x0C, 0x01]), // field 3: a tunnel of 268 bytes
         ],
     );
@@ -376,6 +376,7 @@ fn relay_vector() {
         link: rp2040_relay_link("i2c0"),
         addr: 0x42,
         timeout_ms: Some(300),
+        route: dagon_proto::payload::Route::EMPTY,
         inner: &inner,
     };
     let file = golden(

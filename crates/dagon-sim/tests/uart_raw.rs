@@ -68,6 +68,7 @@ impl Pc {
             link: uart(),
             addr: link::UART_ADDR,
             timeout_ms: Some(200),
+            route: dagon_proto::payload::Route::EMPTY,
             inner: &inner,
         }
         .encode(&mut p)

@@ -33,7 +33,7 @@ data; images carry the `TEST_KEY` build flag). Public key:
 | `frame_enter_rom.bin` | ENTER_ROM (0x24) method = 1 FORCE_DOWNLOAD_BOOT, seq 0x14. Added later as an additive change: the files above are unchanged |
 | `frame_hello_resp_cmds.bin` | HELLO response of a node that says what it serves: `frame_hello_resp.bin` with field 8 `cmds` (HELLO, STATUS, VERSION, CAPS, RELAY). Additive: `frame_hello_resp.bin`, from a node that leaves the field out, is unchanged |
 | `frame_caps_req.bin` | CAPS (0x04) request about RELAY (0x50) and its tunnel over the RP2040's I2C0 link, seq 0x16. Additive: the files above are unchanged |
-| `frame_caps_resp.bin` | CAPS response: OK, request fields 1 and 2, no response fields, a tunnel of 268 bytes over the link asked about. One link is asked about at a time, so that the answer fits the smallest payload a link offers (64 bytes) |
+| `frame_caps_resp.bin` | CAPS response: OK, request fields 1 to 3, no response fields, a tunnel of 268 bytes over the link asked about. One link is asked about at a time, so that the answer fits the smallest payload a link offers (64 bytes) |
 | `frame_version_req.bin` | VERSION (0x03) request, empty (the summary set), seq 0x15. Additive: the files above are unchanged |
 | `frame_version_resp.bin` | VERSION response: OK, 6 TLVs: wire 1, the F401 identity (8 bytes), stage0 0.1.0, running boot core 1.0.0, boot core slots (A confirmed 1.0.0 running, B empty), app slots (A written 1.0.0, B trying 1.1.0 running, factory empty) |
 | `frame_subctl_target.bin` | SUBCTL nrst = pulse, boot0 = high, naming its recovery target: field 3 `link` 1 (I2C0) and field 4 `rom_addr` 0x39, seq 0x17. Additive: `frame_subctl.bin`, which names none (the relay's first target), is unchanged |

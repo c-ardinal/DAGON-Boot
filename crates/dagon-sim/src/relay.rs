@@ -696,7 +696,7 @@ impl Serving<'_> {
                 return self.node.handle_frame(frame, self.bus.now_ms)
             }
             Ok(Req::Caps(c)) => self.caps(c, room),
-            Ok(Req::Relay(r)) => self.relay(&r, room),
+            Ok(Req::Relay(r)) => self.relay(&r, room, f.flags, f.seq),
             Ok(Req::Peers(page)) => self.peers(page),
             Ok(Req::SubCtl(s)) => self.subctl(s),
             Ok(Req::I2cRaw(raw)) => self.i2c_raw(&raw),
@@ -752,9 +752,13 @@ impl Serving<'_> {
     /// does not take or an inner frame the tunnel over that link does not
     /// admit for a requester that takes `room` payload bytes
     /// (`Relay::admits`); `Unsupported` for a link kind the simulator has
-    /// no medium for.
-    fn relay(&mut self, r: &Relay<'_>, room: usize) -> Answer {
-        let t = u64::from(r.timeout_ms.unwrap_or(dagon_port::timeout::RELAY_WAIT_MS));
+    /// no medium for. With a route, the node on the link gets a RELAY of
+    /// the same inner frame along the rest of it under the request's own
+    /// `fl` and `seq`, and the answer is the end node's frame from its
+    /// answer (`Relay::end_frame`), as the firmware's relay does.
+    fn relay(&mut self, r: &Relay<'_>, room: usize, fl: u8, seq: u8) -> Answer {
+        let end_ms = r.timeout_ms.unwrap_or(dagon_port::timeout::RELAY_WAIT_MS);
+        let t = u64::from(dagon_port::timeout::relay_wait_ms(end_ms, r.route.len()));
         let Some(link) = self
             .links
             .iter()
@@ -764,23 +768,40 @@ impl Serving<'_> {
         else {
             return (Status::Arg, Vec::new());
         };
+        let onward = r.onward();
+        let sent = match onward {
+            None => r.inner.to_vec(),
+            Some(next) => {
+                let mut f = vec![0u8; frame_len(usize::from(link.max_payload))];
+                match next.encode_frame(fl, seq, &mut f) {
+                    Ok(n) => f.truncate(n),
+                    Err(_) => return (Status::Arg, Vec::new()),
+                }
+                f
+            }
+        };
         let resp = match link.kind {
-            LinkKind::I2c => self.bus.i2c_exchange(link.port, r.addr, r.inner, t),
-            LinkKind::Uart => self.bus.uart_exchange(link.port, r.inner, t),
+            LinkKind::I2c => self.bus.i2c_exchange(link.port, r.addr, &sent, t),
+            LinkKind::Uart => self.bus.uart_exchange(link.port, &sent, t),
             _ => return (Status::Unsupported, Vec::new()),
         };
-        match resp {
-            Some(f) => {
-                // As the relay on a node: a peer that answers with a valid
-                // response frame is recorded.
-                let valid = Frame::decode(&f, usize::MAX)
-                    .is_ok_and(|(inner, _)| inner.flags & flags::RESP != 0);
-                if valid {
-                    self.node.peer_answered(r.link, r.addr);
-                }
-                (Status::Ok, f)
-            }
-            None => (Status::Timeout, Vec::new()),
+        let Some(f) = resp else {
+            return (Status::Timeout, Vec::new());
+        };
+        // As the relay on a node: a peer that answers with a valid
+        // response frame is recorded, whatever the end node's answer.
+        let valid =
+            Frame::decode(&f, usize::MAX).is_ok_and(|(inner, _)| inner.flags & flags::RESP != 0);
+        if valid {
+            self.node.peer_answered(r.link, r.addr);
+        }
+        if onward.is_none() {
+            return (Status::Ok, f);
+        }
+        match Relay::end_frame(&f, seq, usize::from(link.max_payload)) {
+            Ok(end) if Relay::RESP_OVERHEAD + end.len() <= room => (Status::Ok, end.to_vec()),
+            Ok(_) => (Status::Arg, Vec::new()),
+            Err(s) => (s, Vec::new()),
         }
     }
 

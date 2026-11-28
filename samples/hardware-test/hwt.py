@@ -1115,7 +1115,7 @@ def selftest():
             "[A:Written 1.3.0, B:Confirmed 1.4.0, F:Empty 0.0.0]\n"
             "seg: version 2.0.5 (on trial), mcu 0x0002, active 0, confirmed 1, attempts 1, "
             "last reason 0, [A:Pending 2.0.5, B:Confirmed 1.4.1, F:Empty 0.0.0]\n"
-            "watch: no answer (Timeout)\n")
+            "watch: no answer (Timeout); lost\n")
     st = parse_status(text)
     assert st["hub"]["version"] == "1.4.0" and settled(st["hub"]) and st["hub"]["mcu"] == "0x0001"
     assert st["hub"]["slots"]["A"] == {"state": "Written", "version": "1.3.0"}
@@ -1659,7 +1659,7 @@ def fake_dagon(argv):
     if args[0] == "status":
         for k, n in nodes.items():
             if k in st.get("silent", []):
-                print(f"{k}: no answer (Timeout)")
+                print(f"{k}: no answer (Timeout); lost")
                 continue
             slots = ", ".join(f"{s}:{n['slots'][s][0]} {n['slots'][s][1]}" for s in "AB")
             print(f"{'hub' if k == st['coordinator'] else k}: version {n['version']}, "

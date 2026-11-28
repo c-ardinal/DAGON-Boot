@@ -103,17 +103,35 @@ impl Port {
         clock: &T,
         margin_ms: u32,
     ) -> (Status, usize) {
+        let fill = |to: &mut [u8]| {
+            let to = to.get_mut(..data.len())?;
+            to.copy_from_slice(data);
+            Some(data.len())
+        };
+        self.call_with(req, fill, out, clock, margin_ms).await
+    }
+
+    /// [`Port::call`] with the data `fill` writes into the port's bytes
+    /// (returning its length; `None`: it does not fit, E_ARG), so a relay
+    /// builds the frame it sends on in place.
+    pub(crate) async fn call_with<T: RelayClock>(
+        &self,
+        req: Req,
+        fill: impl FnOnce(&mut [u8]) -> Option<usize>,
+        out: &mut [u8],
+        clock: &T,
+        margin_ms: u32,
+    ) -> (Status, usize) {
         let id = req.id;
         let deadline = clock.now_ms() + u64::from(req.timeout_ms) + u64::from(margin_ms);
         let answer = async {
             {
                 let mut d = self.data.lock().await;
-                let Some(to) = d.bytes.get_mut(..data.len()) else {
+                let Some(len) = fill(&mut d.bytes) else {
                     return (Status::Arg, 0);
                 };
-                to.copy_from_slice(data);
                 d.id = id;
-                d.len = data.len();
+                d.len = len;
             }
             self.req.send(req).await;
             let status = loop {

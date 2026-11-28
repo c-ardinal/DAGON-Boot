@@ -481,6 +481,7 @@ fn typed(cmd: Cmd, resp: bool) -> Typed {
                 link: ANY_LINK,
                 addr: 0x42,
                 timeout_ms: Some(300),
+                route: dagon_proto::payload::Route::EMPTY,
                 inner: &[0xDA, 0x6F, 0, 9],
             };
             (

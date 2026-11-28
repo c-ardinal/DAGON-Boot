@@ -1,14 +1,15 @@
-//! A node behind a relaying node that is itself linked: the host puts a
-//! RELAY inside a RELAY for each hop, opens every relaying node on the way,
-//! lets each wait longer than what it carries, and asks no more of a node
-//! than every tunnel to it carries.
+//! A node behind a relaying node that is itself linked: the host sends one
+//! RELAY whose route names the hops after the first, each relaying node
+//! sends the next a RELAY along the rest of it; the host opens every
+//! relaying node on the way, lets each wait longer than the one after it,
+//! and asks no more of a node than the tunnel along its route carries.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use dagon_host::{Error, Hop, Host, HostClock, Reconnect, Silence, Target, Transport, MAX_HOPS};
-use dagon_port::timeout::REQUEST_MS;
+use dagon_port::timeout::{relay_wait_ms, RELAY_WAIT_MS, REQUEST_MS};
 use dagon_proto::payload::{encode_bulk_resp, HelloReq, Relay};
 use dagon_proto::{finish, flags, frame_len, max_payload, Cmd, Frame, Status};
 use dagon_sim::block_on;
@@ -17,8 +18,13 @@ use dagon_sim::block_on;
 #[derive(Clone, Debug, PartialEq)]
 struct Seen {
     cmd: u8,
-    /// RELAY: the wait it was given.
+    /// RELAY: how long it waits for the node on the link (its timeout
+    /// field and its route's hops).
     relay_wait_ms: Option<u16>,
+    /// RELAY: the hops of its route.
+    route_hops: Option<usize>,
+    /// RELAY: the length of its frame.
+    relay_len: Option<usize>,
     /// HELLO: the largest payload the host said it sends.
     hello_max: Option<u16>,
 }
@@ -26,7 +32,7 @@ struct Seen {
 /// A stand-in node: it answers every request but RELAY with OK and its
 /// name, and relays to the nodes behind it as the protocol says (an inner
 /// frame its tunnel does not carry is refused, an address nothing answers
-/// at times out).
+/// at times out, a route goes on to the next relay as a RELAY of its own).
 struct Node {
     name: u8,
     /// The largest payload of the link the PC's side reaches this node on.
@@ -58,22 +64,23 @@ impl Node {
         let mut seen = Seen {
             cmd: f.cmd,
             relay_wait_ms: None,
+            route_hops: None,
+            relay_len: None,
             hello_max: None,
         };
         let out = if f.cmd == Cmd::Relay as u8 {
             let r = Relay::parse(f.payload).unwrap();
-            seen.relay_wait_ms = r.timeout_ms;
-            match self.behind.get_mut(&(r.link, r.addr)) {
-                None => answer(&f, Status::Timeout, &[]),
-                Some((egress, _)) if !r.admits(self.ingress, *egress) => {
-                    answer(&f, Status::Arg, &[])
-                }
-                Some((_, node)) => {
-                    let inner = node.handle(r.inner);
+            let end_ms = r.timeout_ms.unwrap_or(RELAY_WAIT_MS);
+            seen.relay_wait_ms = Some(relay_wait_ms(end_ms, r.route.len()));
+            seen.route_hops = Some(r.route.len());
+            seen.relay_len = Some(frame.len());
+            match self.relay(&f, &r) {
+                Ok(inner) => {
                     let mut body = vec![0u8; inner.len() + 8];
                     let n = encode_bulk_resp(&inner, &mut body).unwrap();
                     answer(&f, Status::Ok, &body[..n])
                 }
+                Err(s) => answer(&f, s, &[]),
             }
         } else {
             if f.cmd == Cmd::Hello as u8 {
@@ -83,6 +90,25 @@ impl Node {
         };
         self.seen.borrow_mut().push((self.name, seen));
         out
+    }
+
+    /// The end node's frame for RELAY `r` (in frame `f`), or why none.
+    fn relay(&mut self, f: &Frame<'_>, r: &Relay<'_>) -> Result<Vec<u8>, Status> {
+        let ingress = self.ingress;
+        let (egress, node) = self
+            .behind
+            .get_mut(&(r.link, r.addr))
+            .ok_or(Status::Timeout)?;
+        if !r.admits(ingress, *egress) {
+            return Err(Status::Arg);
+        }
+        let Some(next) = r.onward() else {
+            return Ok(node.handle(r.inner));
+        };
+        let mut out = vec![0u8; frame_len(*egress)];
+        let n = next.encode_frame(f.flags, f.seq, &mut out).unwrap();
+        let answer = node.handle(&out[..n]);
+        Relay::end_frame(&answer, f.seq, *egress).map(<[u8]>::to_vec)
     }
 }
 
@@ -207,37 +233,69 @@ fn every_relaying_node_on_the_way_is_opened_once_before_a_relay_goes_through_it(
 }
 
 #[test]
-fn each_relay_waits_one_request_longer_than_what_it_carries() {
+fn each_relay_waits_one_request_longer_than_the_one_after_it() {
     let (mut h, log) = chain();
     let wait = 2_000;
     block_on(h.call(to(3), Cmd::Status, &[], wait)).unwrap();
-    let last_wait = |name| {
-        seen_by(&log, name)
-            .last()
-            .and_then(|s| s.relay_wait_ms)
-            .map(u32::from)
-    };
-    assert_eq!(last_wait(2), Some(wait));
-    assert_eq!(last_wait(1), Some(wait + REQUEST_MS));
-    assert_eq!(last_wait(0), Some(wait + 2 * REQUEST_MS));
+    let last = |name| seen_by(&log, name).last().cloned().unwrap();
+    let waits = |name| last(name).relay_wait_ms.map(u32::from);
+    assert_eq!(waits(2), Some(wait));
+    assert_eq!(waits(1), Some(wait + REQUEST_MS));
+    assert_eq!(waits(0), Some(wait + 2 * REQUEST_MS));
+    // The route gets one hop shorter at each relay.
+    let hops = |name| last(name).route_hops;
+    assert_eq!((hops(0), hops(1), hops(2)), (Some(2), Some(1), Some(0)));
 }
 
 #[test]
-fn a_node_is_told_the_largest_payload_every_tunnel_to_it_carries() {
+fn a_node_is_told_the_largest_payload_the_tunnel_along_its_route_carries() {
     let (mut h, log) = chain();
     block_on(h.call(to(3), Cmd::Status, &[], REQUEST_MS)).unwrap();
     let told = |name| seen_by(&log, name)[0].hello_max.map(usize::from).unwrap();
-    // Each tunnel carries one frame of its own link and no more than a
-    // RELAY carries on the tunnel before it.
-    let through = |up, egress| Relay::tunnel_mtu(up, egress).saturating_sub(frame_len(0));
-    let one = through(max_payload::USB, UART);
-    let two = through(one, UART);
-    let three = through(two, I2C);
+    let up = max_payload::USB;
+    let along = |egress: &[usize]| Relay::route_mtu(up, egress) - frame_len(0);
+    let (one, two, three) = (
+        along(&[UART]),
+        along(&[UART, UART]),
+        along(&[UART, UART, I2C]),
+    );
     assert_eq!((told(1), told(2), told(3)), (one, two, three));
+    // Behind the I2C link the tunnel is that link's frame less what the
+    // last RELAY adds; the UART hops before it take only their route's
+    // bytes, not a frame each.
+    assert_eq!(three, Relay::tunnel_mtu(UART, I2C) - frame_len(0));
     assert!(three < two && two < one, "{one} {two} {three}");
     // A request of that size goes through; the relaying nodes refuse none.
     let body = block_on(h.call(to(3), Cmd::Status, &vec![0u8; three], REQUEST_MS)).unwrap();
     assert_eq!(body[0], 3);
+    // One more is refused by the relay before the I2C link, unsent.
+    log.borrow_mut().clear();
+    let e = block_on(h.call(to(3), Cmd::Status, &vec![0u8; three + 1], REQUEST_MS));
+    assert!(matches!(e, Err(Error::Relay(Status::Arg))), "{e:?}");
+    assert!(seen_by(&log, 3).is_empty());
+}
+
+#[test]
+fn every_relay_carries_the_frame_once_whatever_the_hops() {
+    let (mut h, log) = chain();
+    let payload = vec![0u8; 100];
+    block_on(h.call(to(3), Cmd::Status, &payload, REQUEST_MS)).unwrap();
+    let len = |name| {
+        seen_by(&log, name)
+            .last()
+            .and_then(|s| s.relay_len)
+            .unwrap()
+    };
+    // Each RELAY is the inner frame and its own fields: one hop less of
+    // route at each relay, never another frame around it. The last names
+    // an I2C address (three bytes) and no route (a hop and the field's
+    // key and length).
+    assert_eq!(len(0) - len(1), 2);
+    assert_eq!(len(1) + 3 - len(2), 2 + 2);
+    assert_eq!(
+        len(2),
+        frame_len(Relay::OVERHEAD_MAX + frame_len(payload.len()))
+    );
 }
 
 #[test]

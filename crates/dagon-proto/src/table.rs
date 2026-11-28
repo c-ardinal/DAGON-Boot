@@ -276,11 +276,25 @@ pub mod show {
 /// bulk is the node's response frame.
 pub mod relay {
     use super::FieldSpec;
+    /// The most relays between the PC and a node: the first RELAY and the
+    /// hops its [`ROUTE`] names after it.
+    pub const MAX_HOPS: usize = 4;
+    /// Bytes of one hop of a [`ROUTE`]: `link u8`, `addr u8` (the next
+    /// relay's link and the address it names the node after it by).
+    pub const HOP_LEN: u8 = 2;
     /// Left out: a link without addresses.
     pub const ADDR: FieldSpec = FieldSpec::must(1, 1, 1);
-    /// Left out: the relay's own wait for that link.
+    /// The end node's wait: each relay on the way waits one request more
+    /// for each hop after it. Left out: the relay's own wait for that link.
     pub const TIMEOUT_MS: FieldSpec = FieldSpec::opt(2, 2, 2);
-    pub const REQ: [FieldSpec; 2] = [ADDR, TIMEOUT_MS];
+    /// The hops after this relay's, nearest first: the node `link`/`addr`
+    /// names is a relay that forwards the inner frame on along them, not
+    /// the end node. Left out: no hop follows. A must field: a relay that
+    /// cannot forward along it refuses the request instead of handing the
+    /// inner frame to the next relay.
+    pub const ROUTE: FieldSpec =
+        FieldSpec::must(3, HOP_LEN, HOP_LEN * (MAX_HOPS as u8 - 1)).packed(HOP_LEN);
+    pub const REQ: [FieldSpec; 3] = [ADDR, TIMEOUT_MS, ROUTE];
 }
 
 /// PEERS. Request core: `page u8`, from 0. The response has no core.

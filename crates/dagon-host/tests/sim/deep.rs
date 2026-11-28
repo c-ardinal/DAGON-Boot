@@ -4,7 +4,7 @@
 //! about a seg that does not answer.
 
 use super::*;
-use dagon_host::Hop;
+use dagon_host::{Heard, Hop};
 use dagon_port::LinkKind;
 use dagon_proto::max_payload;
 use dagon_sim::{hub_config, Layout, SimFlash, SimLink, SimNode, WATCH_UART_PORT};
@@ -116,7 +116,10 @@ fn a_relaying_node_held_in_reset_relays_nothing() {
 /// the definitions returned.
 fn described() -> (dagon_topology::defs::Registry, dagon_topology::Topology) {
     use dagon_topology::defs::{Registry, Source};
-    let dir = std::env::temp_dir().join(format!("dagon-host-deep-{}", std::process::id()));
+    // One folder for each call: the tests that call it run at once.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("dagon-host-deep-{}-{call}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let toml = dir.join("dagon.toml");
     std::fs::write(
@@ -173,4 +176,48 @@ fn the_definitions_give_the_world_and_the_targets_of_a_node_behind_a_relaying_no
     let builtin = dagon_topology::defs::Registry::builtin();
     let targets = dagon_host::node_targets(builtin, &t, "hub").unwrap();
     assert!(targets.iter().any(|(n, _)| n == "leaf"));
+}
+
+#[test]
+fn the_records_of_every_relaying_node_give_what_each_node_has_answered() {
+    let (reg, t) = described();
+    let (mut relay, _) = dagon_sim::world::build(&reg, &t, *key().pk, 3).unwrap();
+    let targets = dagon_host::node_targets(&reg, &t, "hub").unwrap();
+    let at = |id: &str| {
+        let (_, to) = targets.iter().find(|(n, _)| n == id).unwrap();
+        to.clone().unwrap()
+    };
+    for (id, mcu) in [
+        ("hub", "rp2040"),
+        ("mid", "rp2040"),
+        ("leaf", "stm32f401re"),
+    ] {
+        let hops: Vec<(u8, u8)> = at(id).hops().iter().map(|h| (h.link, h.addr)).collect();
+        let node = relay.node_through(&hops).unwrap();
+        node.provision_core(|m| *key().sk.sign(m, None)).unwrap();
+        node.provision(&img(mcu, id, 0, V1, 0x11), 0).unwrap();
+    }
+    let sim = sim_of(relay);
+    let mut h = Host::new(sim.clone(), sim.clone());
+    h.local = dagon_host::local_node(&reg, &t, "hub");
+    let topology = dagon_topology::compile_with(&reg, &t).unwrap();
+    let index = |id: &str| t.nodes.iter().position(|n| n.id == id).unwrap() as u8;
+    let heard = |h: &mut Host<Sim, Sim>| -> Vec<(u8, Heard)> {
+        block_on(h.peer_map(&topology))
+            .unwrap()
+            .into_iter()
+            .map(|n| (n.node, n.heard.unwrap().1))
+            .collect()
+    };
+    // Nothing relayed yet: the hub's records and mid's (read through the
+    // hub) are complete and hold neither node.
+    let (mid, leaf) = (index("mid"), index("leaf"));
+    assert_eq!(heard(&mut h), [(mid, Heard::Never), (leaf, Heard::Never)]);
+    // A request to the leaf goes through mid: the hub records mid, mid the
+    // leaf.
+    block_on(h.hello(at("leaf"))).unwrap();
+    assert_eq!(
+        heard(&mut h),
+        [(mid, Heard::Answered), (leaf, Heard::Answered)]
+    );
 }

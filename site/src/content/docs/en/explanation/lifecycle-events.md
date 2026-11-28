@@ -309,15 +309,15 @@ build runner are ports (2.1).
 
 #### A node that does not answer
 
-`apply` tells a node that does not answer a relayed HELLO apart by the records of peers read from the node on the PC. The CLI, wasm and DAGON Console name the three cases the same way.
+`apply` tells a node that does not answer a relayed HELLO apart by the records of peers read from the relaying node that reaches it, at any depth: the node on the PC for a node on its links, the relaying node before it for a node further away. `dagon status` names the case after a node that does not answer. The CLI, wasm and DAGON Console name the three cases the same way.
 
 | Case | When | The write | `host.node.result` |
 |---|---|---|---|
 | Lost | A record of the node exists (it answered before) | Stops | `Failed(LOST)` |
 | Never reached | The records are complete and none is of the node (a node added to the topology that was never written) | Skips the node, goes on, and points to its first, direct write | `NeedsFirstWrite` |
-| History unknown | The records cannot be checked: the node on the PC does not serve PEERS, the read failed, or the records are not complete (no PEERS_KEPT, or the limit reached) | Stops | `Failed(HISTORY UNKNOWN)` |
+| History unknown | The records cannot be checked: the relaying node does not serve PEERS, the read failed, or the records are not complete (no PEERS_KEPT, or the limit reached) | Stops | `Failed(HISTORY UNKNOWN)` |
 
-- Only a node the node on the PC reported as not answering (RELAY `E_TIMEOUT`) is told apart. A node on the PC that does not answer is a failed connection: the host starts that exchange, and the host keeps no records.
+- Only a node a relaying node reported as not answering (RELAY `E_TIMEOUT`) is told apart. A node on the PC that does not answer is a failed connection: the host starts that exchange, and the host keeps no records.
 - Only the records on the node decide. Whether the node answered earlier in the session does not.
 - Once a node with unknown history answers again, nothing has to be told apart. A node never written takes its first write directly. Only a first write of the node on the PC makes its records complete.
 

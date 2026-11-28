@@ -466,11 +466,24 @@ impl Pc<'_> {
     }
 
     async fn relay(&self, link: u8, addr: u8, timeout_ms: u16, inner: &[u8]) -> (Status, Vec<u8>) {
-        let mut p = vec![0u8; RelayReq::OVERHEAD_MAX + inner.len()];
+        self.relay_along(link, addr, timeout_ms, &[], inner).await
+    }
+
+    /// RELAY with the hops `route` after this relay's.
+    async fn relay_along(
+        &self,
+        link: u8,
+        addr: u8,
+        timeout_ms: u16,
+        route: &[u8],
+        inner: &[u8],
+    ) -> (Status, Vec<u8>) {
+        let mut p = vec![0u8; RelayReq::overhead(route.len() / 2) + inner.len()];
         let r = RelayReq {
             link,
             addr,
             timeout_ms: Some(timeout_ms),
+            route: dagon_proto::payload::Route::new(route).unwrap(),
             inner,
         };
         let n = r.encode(&mut p).unwrap();
@@ -1427,6 +1440,157 @@ fn the_relay_refuses_what_it_cannot_carry_before_forwarding() {
     );
     let workers: Vec<Pin<&mut dyn Future<Output = ()>>> =
         vec![serving.as_mut(), on_stream.as_mut()];
+    run(&clock, &bus, workers, scenario.as_mut());
+}
+
+/// What the next relay answers a RELAY along a route with.
+#[derive(Clone, Copy, PartialEq)]
+enum Next {
+    /// OK, the end node's frame inside.
+    Answers,
+    /// Its own refusal: the end node did not answer.
+    TimesOut,
+    /// An answer to another seq.
+    Strays,
+}
+
+/// The next relay on the I2C link: it keeps every frame it gets and
+/// answers as `mode` says, with `END` as the end node's frame.
+struct NextRelay<'a> {
+    got: &'a RefCell<Vec<Vec<u8>>>,
+    mode: &'a Cell<Next>,
+}
+
+/// The end node's answer the next relay passes back.
+fn end_answer(seq: u8) -> Vec<u8> {
+    let mut f = vec![0u8; frame_len(3)];
+    f[8..11].copy_from_slice(&[0, 0xE0, 0xE1]);
+    finish(&mut f, dagon_proto::flags::RESP, seq, Cmd::Status as u8, 3).unwrap();
+    f
+}
+
+impl NodeLink for NextRelay<'_> {
+    fn link_id(&self) -> u8 {
+        BUS
+    }
+    fn max_payload(&self) -> usize {
+        max_payload::I2C
+    }
+    fn hello_timeout_ms(&self) -> u16 {
+        50
+    }
+    async fn exchange(
+        &mut self,
+        _: u8,
+        frame: &[u8],
+        _: u16,
+        out: &mut [u8],
+    ) -> Result<usize, Status> {
+        self.got.borrow_mut().push(frame.to_vec());
+        let (f, _) = Frame::decode(frame, max_payload::I2C).map_err(|_| Status::Frame)?;
+        let mut body = [0u8; 64];
+        let (seq, len) = match self.mode.get() {
+            Next::TimesOut => {
+                body[0] = Status::Timeout as u8;
+                (f.seq, 1)
+            }
+            mode => {
+                let n = dagon_proto::payload::encode_bulk_resp(&end_answer(9), &mut body[1..]);
+                let seq = if mode == Next::Strays {
+                    f.seq ^ 1
+                } else {
+                    f.seq
+                };
+                (seq, 1 + n.unwrap())
+            }
+        };
+        out[8..8 + len].copy_from_slice(&body[..len]);
+        finish(out, dagon_proto::flags::RESP, seq, f.cmd, len).map_err(|_| Status::Frame)
+    }
+    async fn raw(&mut self, _: u8, _: &[u8], _: &mut [u8]) -> Result<(), Status> {
+        Err(Status::Unsupported)
+    }
+}
+
+/// A RELAY with a route goes on to the next relay as one RELAY of the same
+/// inner frame under the PC's own seq, its route a hop shorter; the answer
+/// is the end node's frame alone, or the next relay's refusal, or E_FRAME
+/// for an answer that is not to it.
+#[test]
+fn a_route_goes_on_as_one_relay_of_the_same_frame() {
+    let (bus, _) = sample_bus();
+    let clock = VirtualClock::default();
+    let port: Port<[u8; frame_len(max_payload::I2C)]> = Port::new(&LINKS[0]);
+    let links = [LinkRoute {
+        link: LINKS[0],
+        port: Some(&port),
+    }];
+    let (requests, replies) = (Frames::new(), Frames::new());
+    let (own, _app) = agent();
+    let relay: Relay<'_, _, SimLines<'_>, _, _> = Relay {
+        agent: own,
+        links: &links,
+        recovery: &mut [],
+        watch: NoWatchdog,
+        clock: clock.clone(),
+        config: Config::default(),
+    };
+    let up = ScriptedPc {
+        requests: &requests,
+        replies: &replies,
+        frame: Vec::new(),
+        max: max_payload::USB,
+    };
+    let pc = Pc {
+        requests: &requests,
+        replies: &replies,
+        seq: Cell::new(0),
+    };
+    let got: RefCell<Vec<Vec<u8>>> = RefCell::new(Vec::new());
+    let mode = Cell::new(Next::Answers);
+    let inner = {
+        let mut f = vec![0u8; frame_len(4)];
+        finish(&mut f, 0, 9, Cmd::Status as u8, 4).unwrap();
+        f
+    };
+    let scenario = async {
+        let route = [7, 0x33];
+        let (s, body) = pc.relay_along(BUS, 0x21, 400, &route, &inner).await;
+        assert_eq!((s, body), (Status::Ok, end_answer(9)));
+        let sent = got.borrow()[0].clone();
+        let (f, _) = Frame::decode(&sent, max_payload::I2C).unwrap();
+        assert_eq!((f.seq, f.cmd), (pc.seq.get(), Cmd::Relay as u8));
+        let next = RelayReq::parse(f.payload).unwrap();
+        assert_eq!(
+            (next.link, next.addr, next.timeout_ms),
+            (7, 0x33, Some(400))
+        );
+        assert_eq!((next.route.len(), next.inner), (0, &inner[..]));
+
+        mode.set(Next::TimesOut);
+        let (s, _) = pc.relay_along(BUS, 0x21, 400, &route, &inner).await;
+        assert_eq!(s, Status::Timeout);
+        mode.set(Next::Strays);
+        let (s, _) = pc.relay_along(BUS, 0x21, 400, &route, &inner).await;
+        assert_eq!(s, Status::Frame);
+        assert_eq!(got.borrow().len(), 3);
+    };
+    let serving = async move {
+        serve(relay, up).await;
+    };
+    let on_bus = async {
+        let mut l = NextRelay {
+            got: &got,
+            mode: &mode,
+        };
+        run_link(&mut l, &port, NoWatchdog, task::link(0)).await;
+    };
+    let (mut serving, mut on_bus, mut scenario) = (
+        std::pin::pin!(serving),
+        std::pin::pin!(on_bus),
+        std::pin::pin!(scenario),
+    );
+    let workers: Vec<Pin<&mut dyn Future<Output = ()>>> = vec![serving.as_mut(), on_bus.as_mut()];
     run(&clock, &bus, workers, scenario.as_mut());
 }
 

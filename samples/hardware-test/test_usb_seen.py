@@ -53,5 +53,28 @@ class Rounds(unittest.TestCase):
         self.assertEqual(u.summary(rounds), "2 of 3 restarts came back, longest absence 5.5 s")
 
 
+class Command(unittest.TestCase):
+    def test_a_round_passes_only_if_its_command_succeeded(self):
+        back = u.round_result([(0.0, True), (0.4, False), (3.1, True)])
+        self.assertTrue(u.with_command(back, None)["pass"])
+        self.assertTrue(u.with_command(back, 0)["pass"])
+        self.assertFalse(u.with_command(back, 1)["pass"])
+        self.assertFalse(u.with_command(back, "timeout")["pass"])
+        self.assertFalse(u.with_command(u.round_result([(0.0, True)]), 0)["pass"])
+
+    def test_the_next_round_waits_for_the_command(self):
+        import sys
+        child = u.subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.3); raise SystemExit(3)"])
+        self.assertEqual(u.finish(child, within_s=10), 3)
+        self.assertIsNotNone(child.returncode)
+
+    def test_a_command_still_running_is_stopped_and_fails(self):
+        import sys
+        child = u.subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.assertEqual(u.finish(child, within_s=0.2), "timeout")
+        self.assertIsNotNone(child.returncode)
+        self.assertIsNone(u.finish(None))
+
+
 if __name__ == "__main__":
     unittest.main()

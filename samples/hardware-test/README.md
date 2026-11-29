@@ -308,8 +308,10 @@ checked here: its app has the same re-attach behind the feature
 
    `dagon rollback watch` switches the watch to its other app slot and
    restarts it, so both slots must hold a version (after `batch`, for
-   example). Without `--restart` each round waits for a restart by hand
-   (the power button).
+   example). Each round waits for the command to exit before the next one
+   starts (at most 120 s), and a round whose command fails counts as a
+   failed round, with the exit code in the JSON (`command`). Without
+   `--restart` each round waits for a restart by hand (the power button).
 3. Repeat with the watch plugged straight into the PC.
 4. If a round fails behind the hub (the port stays away), build the watch
    with `--features usb-reattach` (samples/esp32s3-app forwards it), write

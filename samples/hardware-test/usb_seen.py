@@ -30,6 +30,10 @@ from pathlib import Path
 BACK_WITHIN_S = 30.0
 # How long a round waits for the device to leave after the restart command.
 LEAVE_WITHIN_S = 20.0
+# How long a round waits, after the device is back, for the restart command
+# to exit: `dagon rollback watch` still reads HELLO and confirms the app once
+# the port is back, and the next round must not start while it holds the port.
+COMMAND_WITHIN_S = 120.0
 # The poll period of the port list.
 POLL_S = 0.1
 
@@ -52,6 +56,28 @@ def round_result(events, back_within_s=BACK_WITHIN_S):
         return {"left": True, "back": False, "gone_s": None, "pass": False}
     gone_s = round(back - gone, 3)
     return {"left": True, "back": True, "gone_s": gone_s, "pass": gone_s <= back_within_s}
+
+
+def with_command(result, code):
+    """A round's verdict with its restart command's exit `code` (None
+    without a command; "timeout" when it did not exit in time): the round
+    passes only if the device came back and the command succeeded."""
+    if code is None:
+        return dict(result, command=None)
+    return dict(result, command=code, **{"pass": result["pass"] and code == 0})
+
+
+def finish(child, within_s=COMMAND_WITHIN_S):
+    """Waits for the restart command `child` (a Popen) to exit; its exit
+    code, or "timeout" after stopping a command still running."""
+    if child is None:
+        return None
+    try:
+        return child.wait(timeout=within_s)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait()
+        return "timeout"
 
 
 def summary(rounds):
@@ -108,15 +134,19 @@ def main(argv=None):
         sys.exit(f"no port of {args.vid:04x}:{args.pid:04x}: plug the device in first")
     rounds = []
     for n in range(1, args.rounds + 1):
+        child = None
         if args.restart:
-            subprocess.Popen(shlex.split(args.restart))
+            child = subprocess.Popen(shlex.split(args.restart))
         else:
             print(f"round {n}: restart the device now")
         events = watch(present, done)
-        r = {"round": n, **round_result(events), "events": events}
+        # The port coming back does not end the command: wait for it before
+        # the next round, so that two commands never share the hub's port.
+        r = {"round": n, **with_command(round_result(events), finish(child)), "events": events}
         rounds.append(r)
-        print(f"round {n}: {'PASS' if r['pass'] else 'FAIL'} {r['gone_s']} s away")
-        if not r["back"]:
+        print(f"round {n}: {'PASS' if r['pass'] else 'FAIL'} {r['gone_s']} s away"
+              + ("" if r["command"] in (None, 0) else f", command ended with {r['command']}"))
+        if not r["back"] or r["command"] not in (None, 0):
             print("the device did not come back: note what the OS shows for the port, then replug")
             break
     args.out.mkdir(parents=True, exist_ok=True)

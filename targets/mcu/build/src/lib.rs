@@ -845,6 +845,7 @@ fn constants_rs(t: &toml::Table) -> String {
     out += "/// `REQUEST_MAX_MS` is checked against its source.\n";
     out += &format!("pub const REQUEST_MAX_MS_KNOWN: bool = {request_known};\n");
 
+    out += &isolation_rs(t);
     out += &erase_layout_rs(t);
     out += &relay_links_rs(t);
     out += &links_rs(t);
@@ -1152,6 +1153,54 @@ fn stage0_memory_text(
 /// from the slot layouts and the regions its board returns. Also the
 /// longest single erase of the defaults, with whether every erase time is
 /// checked.
+/// VERSION's isolation value from `[isolation]` (its codes,
+/// `dagon_proto::payload::isolation`): the protection hardware, whether
+/// the MCU runs boot extensions and the root protections it lists.
+fn isolation_rs(t: &toml::Table) -> String {
+    use dagon_proto::payload::isolation::{kind, protection};
+    let i = t.get("isolation").and_then(|v| v.as_table());
+    let get = |k: &str| i.and_then(|i| i.get(k));
+    let name = get("kind").and_then(|v| v.as_str()).unwrap_or("none");
+    let code = kind::NAMES
+        .iter()
+        .position(|n| *n == name)
+        .unwrap_or_else(|| {
+            panic!("dagon-mcu.toml: [isolation] kind {name} is not one VERSION names")
+        });
+    let ext = get("boot_extensions")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let listed: Vec<String> = get("root_protection")
+        .and_then(|v| v.as_array())
+        .map_or(&[][..], |a| a.as_slice())
+        .iter()
+        .map(|v| {
+            let n = v.as_str().unwrap_or("?");
+            let c = protection::NAMES
+                .iter()
+                .position(|p| *p == n)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "dagon-mcu.toml: [isolation] root_protection {n} is not one VERSION names"
+                    )
+                });
+            (c + 1).to_string()
+        })
+        .collect();
+    let mut out = String::new();
+    out += "/// The protection hardware, VERSION's isolation code (`[isolation] kind`).\n";
+    out += &format!("pub const ISOLATION_KIND: u8 = {code};\n");
+    out += "/// The MCU runs boot extensions (`[isolation] boot_extensions`).\n";
+    out += &format!("pub const BOOT_EXTENSIONS: bool = {ext};\n");
+    out += "/// The root protections the MCU offers, VERSION's codes in the\n";
+    out += "/// definition's order (`[isolation] root_protection`).\n";
+    out += &format!(
+        "pub const ROOT_PROTECTION: &[u8] = &[{}];\n",
+        listed.join(", ")
+    );
+    out
+}
+
 fn erase_layout_rs(t: &toml::Table) -> String {
     let regions = required(t, "execution", "erase_regions")
         .as_array()
@@ -1250,6 +1299,29 @@ fn slot_layout_rs(l: &toml::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_isolation_constants_are_version_s_codes() {
+        let t: toml::Table = toml::from_str(
+            "[isolation]\nkind = \"armv7m-mpu\"\nboot_extensions = true\nroot_protection = [\"rdp1\", \"wrp\"]\n",
+        )
+        .unwrap();
+        let rs = isolation_rs(&t);
+        assert!(rs.contains("pub const ISOLATION_KIND: u8 = 2;"), "{rs}");
+        assert!(
+            rs.contains("pub const BOOT_EXTENSIONS: bool = true;"),
+            "{rs}"
+        );
+        assert!(
+            rs.contains("pub const ROOT_PROTECTION: &[u8] = &[1, 3];"),
+            "{rs}"
+        );
+        let none = isolation_rs(&toml::Table::new());
+        assert!(
+            none.contains("ISOLATION_KIND: u8 = 0;") && none.contains("&[];"),
+            "{none}"
+        );
+    }
 
     /// A node's boot folder `dagon gen` wrote holds `defs.sha256`
     /// (`sha256sum` lines, [`defs_text`]): a definition edited after gen, a

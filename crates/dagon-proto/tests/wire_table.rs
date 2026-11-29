@@ -376,6 +376,7 @@ fn typed(cmd: Cmd, resp: bool) -> Typed {
                 wire: Some(2),
                 mcu_id: Some(dagon_format::header::McuId([3; 8])),
                 stage0: Some(v),
+                isolation: None,
                 boot_core: Some(v),
                 core_slots: Some(VersionSlots::default()),
                 app_slots: Some(VersionSlots::default()),

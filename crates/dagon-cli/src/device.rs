@@ -9,7 +9,9 @@ use dagon_host::{
     Event, Host, HostClock, LocalNode, NodeState, Outcome, RouteError, Silence, Target, Transport,
     WritePath,
 };
-use dagon_proto::payload::{phase, SlotState, StatusResp, VersionResp, VersionSlots};
+use dagon_proto::payload::{
+    isolation, phase, Isolation, SlotState, StatusResp, VersionResp, VersionSlots,
+};
 use dagon_proto::Status;
 use dagon_sign::to_hex;
 use dagon_sim::block_on;
@@ -303,9 +305,72 @@ pub(crate) fn version_line<E: std::fmt::Debug>(
         .map_or_else(unknown, |a| slots_text(&a, rows.map(|r| &r.app)));
     let wire = v.wire.map_or_else(unknown, |w| w.to_string());
     let mcu = v.mcu_id.map_or_else(unknown, |m| m.to_string());
+    let iso = v
+        .isolation
+        .map_or_else(|| "isolation unknown".to_string(), |i| isolation_text(&i));
     format!(
-        "{name}: versions: stage0 {stage0}; boot core {core}; app {app}; wire {wire}; mcu {mcu}"
+        "{name}: versions: stage0 {stage0}; boot core {core}; app {app}; wire {wire}; mcu {mcu}; {iso}"
     )
+}
+
+/// VERSION's isolation value (lifecycle-events 4.5): the level DAGON
+/// enforces and the protection hardware, whether the node's root image is
+/// replaceable, reversibly or irreversibly protected (and by what), and the
+/// fuse: `isolation none (armv7m-mpu, boot extensions); root reversibly
+/// protected (rdp1, wrp sectors 0,1); fuse clear`.
+fn isolation_text(i: &Isolation) -> String {
+    let code = |names: &[&str], c: u8| {
+        names
+            .get(usize::from(c))
+            .map_or_else(|| format!("code {c}"), |n| n.to_string())
+    };
+    let level = code(&isolation::level::NAMES, i.level);
+    let mut hw = code(&isolation::kind::NAMES, i.kind);
+    if i.boot_extensions {
+        hw += ", boot extensions";
+    }
+    let name =
+        |k: u8| isolation::protection::name(k).map_or_else(|| format!("code {k}"), str::to_string);
+    let set: Vec<_> = i.listed().filter(|p| p.on).collect();
+    let root = if set.is_empty() {
+        let offered: Vec<String> = i.listed().map(|p| name(p.kind)).collect();
+        if offered.is_empty() {
+            "root replaceable (no protection offered)".to_string()
+        } else {
+            format!("root replaceable (offers {})", offered.join(", "))
+        }
+    } else {
+        let parts: Vec<String> = set
+            .iter()
+            .map(|p| {
+                let sectors: Vec<String> = (0..8)
+                    .filter(|b| i.wrp_sectors >> b & 1 == 1)
+                    .map(|b: u8| b.to_string())
+                    .collect();
+                match p.kind {
+                    isolation::protection::WRP if !sectors.is_empty() => {
+                        format!("wrp sectors {}", sectors.join(","))
+                    }
+                    k => name(k),
+                }
+            })
+            .collect();
+        let how = if set
+            .iter()
+            .all(|p| isolation::protection::reversible(p.kind))
+        {
+            "reversibly"
+        } else {
+            "irreversibly"
+        };
+        format!("root {how} protected ({})", parts.join(", "))
+    };
+    let fuse = if i.fuse_tripped {
+        "fuse tripped"
+    } else {
+        "fuse clear"
+    };
+    format!("isolation {level} ({hw}); {root}; {fuse}")
 }
 
 /// `A:Confirmed 1.0.0 (running), B:Empty`
@@ -903,6 +968,7 @@ mod tests {
             wire: Some(2),
             mcu_id: Some(dagon_format::header::McuId([2; 8])),
             stage0: Some(Version::new(0, 1, 0)),
+            isolation: None,
             boot_core: Some(Version::new(1, 0, 0)),
             core_slots: Some(VersionSlots {
                 active: 0,
@@ -924,7 +990,42 @@ mod tests {
         assert_eq!(
             version_line::<()>("seg", Ok(Some(v)), self_boot, None),
             "seg: versions: stage0 0.1.0; boot core A:Confirmed 1.0.0 (running), B:Empty; \
-             app A:Written 1.0.0, B:Confirmed 1.1.0 (running), F:Empty; wire 2; mcu 0202020202020202"
+             app A:Written 1.0.0, B:Confirmed 1.1.0 (running), F:Empty; wire 2; mcu 0202020202020202; \
+             isolation unknown"
+        );
+        use dagon_proto::payload::isolation::protection::{RDP1, RDP2, WRP};
+        let iso = |on: &[u8], sectors, fuse_tripped| {
+            let mut i = Isolation::of(2, true, &[RDP1, RDP2, WRP], |k| on.contains(&k), sectors);
+            i.fuse_tripped = fuse_tripped;
+            i
+        };
+        let tail = |i| {
+            let line = version_line::<()>(
+                "seg",
+                Ok(Some(VersionResp {
+                    isolation: Some(i),
+                    ..v
+                })),
+                self_boot,
+                None,
+            );
+            line.split("; isolation ").nth(1).unwrap().to_string()
+        };
+        assert_eq!(
+            tail(iso(&[], 0, false)),
+            "none (armv7m-mpu, boot extensions); root replaceable (offers rdp1, rdp2, wrp); fuse clear"
+        );
+        assert_eq!(
+            tail(iso(&[RDP1, WRP], 0b11, false)),
+            "none (armv7m-mpu, boot extensions); root reversibly protected (rdp1, wrp sectors 0,1); fuse clear"
+        );
+        assert_eq!(
+            tail(iso(&[RDP2], 0, true)),
+            "none (armv7m-mpu, boot extensions); root irreversibly protected (rdp2); fuse tripped"
+        );
+        assert_eq!(
+            tail(Isolation::of(0, false, &[], |_| false, 0)),
+            "none (none); root replaceable (no protection offered); fuse clear"
         );
         let left_out = VersionResp {
             stage0: None,
@@ -998,6 +1099,7 @@ mod tests {
             wire: Some(2),
             mcu_id: Some(dagon_format::header::McuId([2; 8])),
             stage0: None,
+            isolation: None,
             boot_core: None,
             core_slots: Some(VersionSlots {
                 active: 0,

@@ -36,6 +36,13 @@ pub trait LogMcu {
     /// Stage0's region (start, length), where its version mark is found;
     /// `None`: no stage0 this store reads.
     const STAGE0: Option<(u32, u32)>;
+
+    /// VERSION's isolation value: the MCU definition's `[isolation]` and
+    /// the root protection the chip has set (the MCU package reads its
+    /// option bytes). `None`: not reported.
+    fn isolation() -> Option<dagon_proto::payload::Isolation> {
+        None
+    }
 }
 
 /// Body bytes waiting for a full write unit.
@@ -360,6 +367,10 @@ impl<F: Flash, M: LogMcu> SlotStore for LogStore<F, M> {
         self.log
             .reserve(&mut self.flash, trial_room(M::TRIAL_ATTEMPTS))
             .map_err(|_| StoreError::Flash)
+    }
+
+    fn isolation(&mut self) -> Option<dagon_proto::payload::Isolation> {
+        M::isolation()
     }
 
     /// Stage0's version mark in its region (`dagon_format::stage0`).

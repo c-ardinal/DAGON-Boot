@@ -27,7 +27,7 @@ use dagon_format::header::{
 use dagon_format::statelog::{self, kind, reason, FaceHeader, Record, RECORD_SIZE};
 use dagon_format::{sha256, stage0, Version};
 use dagon_port::{Flash, FlashError, FlashRegion};
-use dagon_proto::payload::{target, Peer, PeerLog, SlotInfo, SlotState, StatusResp};
+use dagon_proto::payload::{target, Isolation, Peer, PeerLog, SlotInfo, SlotState, StatusResp};
 
 /// The version of the stage0 a provisioned layout with boot core slots
 /// carries (its mark at [`STAGE0_MARK_AT`] of the `bootcore` region).
@@ -286,6 +286,9 @@ pub struct SimStore {
     /// The APP slot the last reset started (`slot::NONE`: none), as the
     /// running app knows its own slot; STATUS reports it as the active one.
     running: Arc<AtomicU8>,
+    /// VERSION's isolation value, shared by every clone (the node's MCU
+    /// definition's, [`crate::node::SimNode::set_isolation`]).
+    isolation: Arc<Mutex<Option<Isolation>>>,
 }
 
 impl Default for SimStore {
@@ -304,7 +307,16 @@ impl SimStore {
             broken_core: None,
             stage0_node: None,
             running: Arc::new(AtomicU8::new(statelog::slot::NONE)),
+            isolation: Arc::default(),
         }
+    }
+
+    /// VERSION reports `i` from now on.
+    pub fn set_isolation(&self, i: Option<Isolation>) {
+        *self
+            .isolation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = i;
     }
 
     /// Power was lost: retained memory (the trial cell) is gone.
@@ -322,6 +334,12 @@ impl SimStore {
         SimStore {
             stage0_node: self.stage0_node,
             running: Arc::new(AtomicU8::new(self.running.load(Ordering::Relaxed))),
+            isolation: Arc::new(Mutex::new(
+                *self
+                    .isolation
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            )),
             ..SimStore::new(self.flash().clone(), self.layout, self.pubkey)
         }
     }
@@ -1076,6 +1094,13 @@ impl SlotStore for SimStore {
         let (at, len) = self.layout.bootcore;
         let mut f = self.flash();
         stage0::find(at, len, |a, b| f.read(a, b).is_ok())
+    }
+
+    fn isolation(&mut self) -> Option<Isolation> {
+        *self
+            .isolation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The boot core slots, folded from their log as the hub's store does

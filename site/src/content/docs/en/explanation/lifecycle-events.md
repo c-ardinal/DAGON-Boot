@@ -976,7 +976,7 @@ link payload (10).
 | 0x04 | MCU definition version |
 | 0x05 | board definition version |
 | 0x06 | MCU identity (5.5): the image header's `mcu_id`, 8 bytes |
-| 0x07 | isolation (4.5): `level u8`, `kind u8`, `boot_extensions u8`, `root_protection` (kind and exact level as the definition enumerates them, e.g. `rdp1`/`rdp2`, the write-protected sectors, and whether the level is reversible), `fuse` (Clear, or Tripped with the disabled extension's identity as the model encodes it, 5.5) |
+| 0x07 | isolation (4.5), 5 bytes: `flags u8` (bits 0 to 3 the level DAGON enforces: 0 none, 1 mpu, 2 pms, 3 tz; bit 4 boot extensions; bit 5 the fuse tripped), `kind u8` (the definition's `[isolation] kind` in its order, 0 none), `listed u8` and `set u8` (the root protections the definition lists and those set on the chip now, bit `code - 1` for codes 1 `rdp1`, 2 `rdp2`, 3 `wrp`, 4 `esp-secure-boot`, 5 `esp-flash-encryption`; `rdp2` and the eFuse codes are irreversible), `wrp_sectors u8` (bit n sector n write-protected); the disabled extension's identity is not sent, so that VERSION fits the 64-byte link payload |
 | 0x08 | extensions, for display: a packed array, per linked extension `id` (32 bytes, zero padded), `trusted u8`, first 8 bytes of its source hash (4.7) |
 | 0x09 | extensions, for identity: a packed array, per trusted extension its full 32-byte source hash (4.7) |
 | 0x0A | stage0 version: the version mark stage0 carries in its region (`dagon_format::stage0`; `Version`, LE u32); omitted for a stage0 without the mark and on a vendor-stage2 MCU |

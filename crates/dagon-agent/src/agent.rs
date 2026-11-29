@@ -645,6 +645,7 @@ impl<
             wire: Some(dagon_proto::PROTO_VERSION),
             mcu_id: Some(self.cfg.mcu_id),
             stage0: self.images.stage0_version(),
+            isolation: self.images.isolation(),
             // Only a core the log confirms and its slot holds runs: none
             // while stage0 started the app for want of one.
             boot_core: core.and_then(|c| {

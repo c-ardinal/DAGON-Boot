@@ -548,6 +548,7 @@ fn version_resp() -> VersionResp {
         wire: Some(2),
         mcu_id: Some(F401),
         stage0: Some(Version::new(0, 1, 0)),
+        isolation: None,
         boot_core: Some(Version::new(1, 0, 0)),
         core_slots: Some(VersionSlots {
             active: 0,
@@ -587,7 +588,8 @@ fn version_vectors() {
     );
     let (st, body) = split_status(decode(&file).payload).unwrap();
     assert_eq!(st, Status::Ok);
-    assert_eq!(body.len(), VersionResp::MAX_LEN);
+    // Every value but the isolation (frame_version_isolation_resp.bin).
+    assert_eq!(body.len(), VersionResp::MAX_LEN - 2 - Isolation::LEN);
     assert_eq!(VersionResp::parse(body), Ok(version_resp()));
     // one field per value, rising by number
     expect_at(
@@ -609,5 +611,43 @@ fn version_vectors() {
         ],
     );
     assert_eq!(file.len(), 69);
+    assert_crc(&file);
+}
+
+#[test]
+fn version_isolation_vector() {
+    // The F401's definition: no level enforced yet, an Armv7-M MPU, boot
+    // extensions, RDP level 1 set, sectors 0 and 1 write protected.
+    use isolation::protection::{RDP1, RDP2, WRP};
+    let resp = VersionResp {
+        isolation: Some(Isolation::of(
+            2,
+            true,
+            &[RDP1, RDP2, WRP],
+            |k| k != RDP2,
+            0b11,
+        )),
+        ..version_resp()
+    };
+    let file = golden(
+        "frame_version_isolation_resp.bin",
+        &frame(flags::RESP, 0x16, Cmd::Version, |b| resp.encode(b).unwrap()),
+    );
+    let (st, body) = split_status(decode(&file).payload).unwrap();
+    assert_eq!(st, Status::Ok);
+    assert_eq!(body.len(), VersionResp::MAX_LEN);
+    assert_eq!(VersionResp::parse(body), Ok(resp));
+    // The isolation field sits between the identity (6) and stage0 (10).
+    expect_at(
+        &file,
+        &[
+            (6, &[64, 0]), // len = status + 63, the smallest link payload
+            // 7: none with boot extensions, armv7m-mpu, rdp1 rdp2 wrp
+            // listed, rdp1 and wrp set, sectors 0 and 1
+            (25, &[0x0E, 5, 0x10, 2, 0b111, 0b101, 0b11]),
+            (32, &[0x14, 4, 0x00, 0x00, 0x01, 0x00]), // 10: stage0 0.1.0
+        ],
+    );
+    assert_eq!(file.len(), 76);
     assert_crc(&file);
 }

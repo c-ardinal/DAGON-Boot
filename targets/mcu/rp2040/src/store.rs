@@ -288,6 +288,19 @@ impl<F: Flash> SlotStore for Store<F> {
             .map(|l| l.peers)
     }
 
+    /// VERSION's isolation value: the definition's `[isolation]`. The
+    /// RP2040 offers no root protection (its boot ROM always honours
+    /// BOOTSEL), so there is nothing to read from the chip.
+    fn isolation(&mut self) -> Option<dagon_proto::payload::Isolation> {
+        Some(dagon_proto::payload::Isolation::of(
+            crate::ISOLATION_KIND,
+            crate::BOOT_EXTENSIONS,
+            crate::ROOT_PROTECTION,
+            |_| false,
+            0,
+        ))
+    }
+
     /// Stage0's version mark in its region (`dagon_format::stage0`).
     fn stage0_version(&mut self) -> Option<Version> {
         stage0::find(STAGE0, STAGE0_SIZE, |a, b| self.flash.read(a, b).is_ok())

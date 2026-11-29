@@ -535,6 +535,8 @@ export const NODE = {
   done: '✓ 完了',
   unwritten: '… 未書込',
   unchanged: '✓ 書込不要',
+  /** After a write whose node's own link did not answer: the node it went through (a link that closes a ring). */
+  viaSpare: (via: string) => `${via} 経由・直結リンク無応答`,
   rebooting: '… 再起動中',
   previous: '↺ 前のバージョン',
   /**

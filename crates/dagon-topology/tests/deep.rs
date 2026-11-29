@@ -129,8 +129,9 @@ fn a_node_behind_one_that_does_not_relay_stays_skipped_behind_one_that_does() {
 }
 
 #[test]
-fn a_link_between_two_nodes_behind_the_coordinator_is_no_way_round() {
-    // mid and a second child of the hub are linked: neither is behind the other.
+fn a_link_between_two_nodes_linked_to_the_coordinator_is_a_spare() {
+    // mid and a second child of the hub are linked: neither is behind the
+    // other, and mid relays over its end, so the link is a second way to leaf.
     let reg = registry("round", true);
     let mut t = chain(false);
     t.nodes.retain(|n| n.id != "far");
@@ -149,8 +150,12 @@ fn a_link_between_two_nodes_behind_the_coordinator_is_no_way_round() {
     t.links.push(own);
     let cut = cut_with(&reg, &t);
     assert_eq!(cut.skipped, [], "{:?}", cut.report.issues);
-    // The hub's two links; mid - leaf is not one updating runs over.
+    // The hub's two links, and mid - leaf as a spare through mid (leaf's
+    // UART0 is no relay link).
     let part = cut.topology.unwrap();
-    assert_eq!(part.links.len(), 2);
-    assert!(part.links.iter().all(|l| l.end("hub").is_some()));
+    assert_eq!(part.links.len(), 3);
+    let spares = dagon_topology::spares_with(&reg, &t);
+    assert_eq!(spares.len(), 1);
+    assert!(spares[0].0.end("hub").is_none());
+    assert_eq!(spares[0].1, ["mid"]);
 }

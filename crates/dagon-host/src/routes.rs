@@ -265,6 +265,27 @@ impl Target {
         hops.reverse();
         Target::through(&hops).ok_or(RouteError::NoLink { local, node })
     }
+
+    /// The second way to topology node `node` from `me`, for when the link
+    /// joining it straight to the node the PC is connected to does not
+    /// answer: [`Target::of_node_through`] without that link, so through a
+    /// node of `me.relays` and a link that closes a ring (a spare,
+    /// `dagon_topology::spares_with`). `None` for a node no link joins
+    /// straight to that node, and when no such chain reaches it.
+    pub fn spare_of(
+        topology: impl IntoIterator<Item = TopoLink>,
+        me: &LocalNode,
+        node: u8,
+    ) -> Option<Target> {
+        let local = me.index;
+        let (direct, others): (Vec<TopoLink>, Vec<TopoLink>) = topology
+            .into_iter()
+            .partition(|l| l.end(local).is_some() && l.end(node).is_some());
+        if local == node || direct.is_empty() {
+            return None;
+        }
+        Target::of_node_through(others, me, node).ok()
+    }
 }
 
 /// The hop from node `local` to node `node` over the one link of `topology`

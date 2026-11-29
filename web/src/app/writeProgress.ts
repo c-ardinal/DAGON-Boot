@@ -32,6 +32,8 @@ export interface Progress {
   silence?: Silence;
   /** The boot core version being written, while it is; the app's write has none. */
   core?: number;
+  /** The node the write went through when the node's own link did not answer (a link that closes a ring). */
+  via?: string;
 }
 
 export const sameBytes = (a: Uint8Array | null, b: Uint8Array): boolean => a !== null && a.length === b.length && a.every((x, i) => x === b[i]);

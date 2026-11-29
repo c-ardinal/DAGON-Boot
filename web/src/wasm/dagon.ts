@@ -142,6 +142,8 @@ export interface NodeResult {
   failure: NodeFailure | null;
   /** Which case a node that does not answer is (dagon-host's Silence); null for any other result. */
   silence: Silence | null;
+  /** The node the write went through when the node's own link did not answer (dagon-host's spare); null otherwise. */
+  spare: number | null;
 }
 
 export interface ConfirmResult {

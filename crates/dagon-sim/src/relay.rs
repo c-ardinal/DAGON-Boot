@@ -177,6 +177,30 @@ pub struct SimBus {
     /// Times a port or the recovery lines were used: every write, read
     /// and exchange, and every setting of the lines.
     pub ops: u64,
+    /// The I2C links that are down, by port and the node's address: the
+    /// node there is not heard over them ([`SimRelay::set_down`]).
+    pub down: std::collections::BTreeSet<(u8, u8)>,
+    /// The links that close a ring at a node behind one of the UART ports.
+    pub spares: Vec<Spare>,
+}
+
+/// A link that closes a ring at a node behind a UART port: RELAY through
+/// that node over its end of the link reaches a node this one reaches
+/// straight too (`dagon_topology::spares_with`).
+///
+/// The simulator carries a RELAY over a spare without the node in between
+/// running its relay: it is charged its link's delay both ways and must be
+/// answering, and the node it reaches answers over its own end of the
+/// spare, whatever its straight link to this one does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spare {
+    /// The UART port the node in between is behind.
+    pub via: u8,
+    /// That node's `[[relay_link]]` id for its end of the spare.
+    pub link: u8,
+    /// The node it reaches, as this node reaches it straight: the link's
+    /// kind, this node's port and the node's address (I2C).
+    pub to: (LinkKind, u8, u8),
 }
 
 impl SimBus {
@@ -187,6 +211,8 @@ impl SimBus {
             uart: BTreeMap::new(),
             sub: None,
             ops: 0,
+            down: Default::default(),
+            spares: Vec::new(),
         }
     }
 
@@ -211,6 +237,9 @@ impl SimBus {
     }
 
     fn target(&mut self, port: u8, addr: u8) -> Option<&mut SimNode> {
+        if self.down.contains(&(port, addr)) {
+            return None;
+        }
         self.i2c
             .get_mut(&port)?
             .iter_mut()
@@ -592,6 +621,32 @@ impl SimRelay {
         self.bus.uart.get_mut(&p)
     }
 
+    /// Takes the link on port `port` down (`down`) or up again: on an I2C
+    /// port the node at `addr` is not heard over it, on a UART port the
+    /// node behind it is silent there. A spare to that node still reaches
+    /// it ([`Spare`]).
+    pub fn set_down(&mut self, port: &str, addr: u8, down: bool) {
+        let p = self.ports.iter().find(|q| q.name == port);
+        let kind = p.map(|q| q.kind.name());
+        if kind == Some(LinkKind::Uart.name()) {
+            if let Some(s) = self.uart(port) {
+                s.link.silent = down;
+            }
+            return;
+        }
+        let p = self.port(port, LinkKind::I2c);
+        if down {
+            self.bus.down.insert((p, addr));
+        } else {
+            self.bus.down.remove(&(p, addr));
+        }
+    }
+
+    /// Adds a link that closes a ring ([`Spare`]).
+    pub fn add_spare(&mut self, spare: Spare) {
+        self.bus.spares.push(spare);
+    }
+
     /// Byte-stream USB CDC: feed bytes from the PC.
     pub fn usb_write(&mut self, bytes: &[u8]) {
         for f in self.usb_in.push(bytes, max_payload::USB) {
@@ -770,6 +825,16 @@ impl Serving<'_> {
             return (Status::Arg, Vec::new());
         };
         let onward = r.onward();
+        let spare = onward.filter(|n| n.route.is_empty()).and_then(|n| {
+            self.bus
+                .spares
+                .iter()
+                .find(|s| s.via == link.port && s.link == n.link)
+                .copied()
+        });
+        if let Some(sp) = spare {
+            return self.relay_spare(r, sp, room, t);
+        }
         let sent = match onward {
             None => r.inner.to_vec(),
             Some(next) => {
@@ -804,6 +869,60 @@ impl Serving<'_> {
             Ok(_) => (Status::Arg, Vec::new()),
             Err(s) => (s, Vec::new()),
         }
+    }
+
+    /// RELAY along a route of two hops whose second is a spare `sp`: the
+    /// node in between must answer on its UART link (else `Timeout` after
+    /// `t`), and the end node answers `r`'s inner frame over its end of
+    /// the spare ([`Spare`]). Both relaying nodes record their peer.
+    fn relay_spare(&mut self, r: &Relay<'_>, sp: Spare, room: usize, t: u64) -> Answer {
+        let now = self.bus.now_ms;
+        let far_addr = r.onward().map_or(0, |n| n.addr);
+        let Some(between) = self.bus.uart.get_mut(&sp.via) else {
+            return (Status::Timeout, Vec::new());
+        };
+        let d = between.link.delay_ms;
+        if between.link.silent || !between.node.answers_at(now + d) {
+            self.bus.advance_ms(t);
+            return (Status::Timeout, Vec::new());
+        }
+        self.bus.advance_ms(d);
+        let (kind, port, addr) = sp.to;
+        let end = match kind {
+            LinkKind::I2c => {
+                let was = self.bus.down.remove(&(port, addr));
+                let f = self.bus.i2c_exchange(port, addr, r.inner, t);
+                if was {
+                    self.bus.down.insert((port, addr));
+                }
+                f
+            }
+            LinkKind::Uart => {
+                let silent = self
+                    .bus
+                    .uart
+                    .get_mut(&port)
+                    .map(|s| core::mem::replace(&mut s.link.silent, false));
+                let f = self.bus.uart_exchange(port, r.inner, t);
+                if let (Some(s), Some(was)) = (self.bus.uart.get_mut(&port), silent) {
+                    s.link.silent = was;
+                }
+                f
+            }
+            _ => return (Status::Unsupported, Vec::new()),
+        };
+        self.bus.advance_ms(d);
+        let Some(f) = end else {
+            return (Status::Timeout, Vec::new());
+        };
+        self.node.peer_answered(r.link, r.addr);
+        if let Some(s) = self.bus.uart.get_mut(&sp.via) {
+            s.node.peer_answered(sp.link, far_addr);
+        }
+        if Relay::RESP_OVERHEAD + f.len() > room {
+            return (Status::Arg, Vec::new());
+        }
+        (Status::Ok, f)
     }
 
     /// PEERS: page `page` of the peers the node's state log records;

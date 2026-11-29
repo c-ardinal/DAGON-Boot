@@ -185,18 +185,18 @@ pub fn build(
     let same = |a: &Link, b: &Link| {
         (0..2).all(|k| a.ends[k].node == b.ends[k].node && a.ends[k].port == b.ends[k].port)
     };
+    let spares = dagon_topology::spares_with(reg, t);
+    let spare = |l: &Link| spares.iter().any(|(s, _)| same(s, l));
+    // The tree the nodes are built in: the part's links but its spares.
     let used: Vec<bool> = t
         .links
         .iter()
-        .map(|l| part.links.iter().any(|p| same(p, l)))
+        .map(|l| !spare(l) && part.links.iter().any(|p| same(p, l)))
         .collect();
     let reached = |id: &String| part.nodes.iter().any(|n| n.id == *id);
-    if let Some(l) = t
-        .links
-        .iter()
-        .zip(&used)
-        .find_map(|(l, used)| (!used && l.ends.iter().all(|e| reached(&e.node))).then_some(l))
-    {
+    if let Some(l) = t.links.iter().zip(&used).find_map(|(l, used)| {
+        (!used && !spare(l) && l.ends.iter().all(|e| reached(&e.node))).then_some(l)
+    }) {
         return Err(format!(
             "the simulator relays over the links updating runs over: the link of {} and {} is not one",
             l.ends[0].node, l.ends[1].node
@@ -211,9 +211,54 @@ pub fn build(
         wired: None,
         placed: vec![root.to_string()],
     };
-    let relay = w.relay(root_node, hub, None)?;
+    let mut relay = w.relay(root_node, hub, None)?;
     if let Some(n) = t.nodes.iter().find(|n| !w.placed.contains(&n.id)) {
         return Err(format!("no link joins node {} to {root}", n.id));
     }
+    for (l, relays) in &spares {
+        for r in relays {
+            if let Some(s) = spare_at(reg, t, root, &relay, l, r) {
+                relay.add_spare(s);
+            }
+        }
+    }
     Ok((relay, w.wired))
+}
+
+/// The spare `l` through its end `r` as the coordinator `root` (`relay`)
+/// carries it ([`crate::Spare`]): `None` unless `r` is on a UART link of
+/// the coordinator's and its MCU relays over its end of `l`, the one kind
+/// of node in between the simulator carries a spare through.
+fn spare_at(
+    reg: &Registry,
+    t: &Topology,
+    root: &str,
+    relay: &SimRelay,
+    l: &Link,
+    r: &str,
+) -> Option<crate::Spare> {
+    let to_r = t
+        .link_between(root, r)
+        .filter(|k| k.kind == LinkKind::Uart)?;
+    let via = relay.port(&to_r.end(root)?.port, dagon_port::LinkKind::Uart);
+    let def = reg.mcu(&t.node(r)?.mcu)?;
+    let near = def.port(&l.end(r)?.port)?;
+    let link = def
+        .relay_link_defs()
+        .into_iter()
+        .find(|d| d.port == near.index)?
+        .id;
+    let far = l.other(r)?;
+    let to_far = t.link_between(root, &far.node)?;
+    let (kind, addr) = match to_far.kind {
+        LinkKind::I2c => (dagon_port::LinkKind::I2c, to_far.other(root)?.addr?),
+        LinkKind::Uart => (dagon_port::LinkKind::Uart, 0),
+        _ => return None,
+    };
+    let port = relay.port(&to_far.end(root)?.port, kind);
+    Some(crate::Spare {
+        via,
+        link,
+        to: (kind, port, addr),
+    })
 }

@@ -6,10 +6,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::behind::relayed;
 pub use crate::behind::MAX_RELAYS;
+use crate::behind::{relayed, spare_relays};
 use crate::defs::Registry;
-use crate::schema::{Constraint, Node, Role, Topology};
+use crate::schema::{Constraint, Link, Node, Role, Topology};
 use crate::{check_with, Report};
 
 /// Why updating skips a node.
@@ -139,9 +139,10 @@ pub fn updatable_with(reg: &Registry, t: &Topology) -> (Topology, Vec<(String, S
     let kept = |id: &String| keep.contains(id.as_str());
     let sub = Topology {
         nodes: t.nodes.iter().filter(|n| kept(&n.id)).cloned().collect(),
-        // Only the links updating runs over: the first coordinator's own and
-        // the one from a relaying node to each node behind it. Any other
-        // link between two reached nodes is not in the part.
+        // Only the links updating runs over: the first coordinator's own,
+        // the one from a relaying node to each node behind it, and a spare
+        // ([`spares_with`]). Any other link between two reached nodes is
+        // not in the part.
         links: t
             .links
             .iter()
@@ -149,7 +150,10 @@ pub fn updatable_with(reg: &Registry, t: &Topology) -> (Topology, Vec<(String, S
                 let [a, b] = l.ends.each_ref().map(|e| e.node.as_str());
                 let behind = |near: &str, far: &str| via.get(far) == Some(&near);
                 l.ends.iter().all(|e| kept(&e.node))
-                    && (first.is_some_and(|f| l.end(f).is_some()) || behind(a, b) || behind(b, a))
+                    && (first.is_some_and(|f| l.end(f).is_some())
+                        || behind(a, b)
+                        || behind(b, a)
+                        || !spare_relays(reg, t, first, l).is_empty())
             })
             .cloned()
             .collect(),
@@ -188,6 +192,22 @@ pub fn updatable_with(reg: &Registry, t: &Topology) -> (Topology, Vec<(String, S
         ..t.clone()
     };
     (sub, skipped)
+}
+
+/// The spare links of `t`, in `links` order, each with its ends that relay
+/// as a node: links that close a ring between two nodes each linked
+/// straight to the first coordinator over I2C or UART, with at least one
+/// end whose MCU in `reg` relays as a node. A spare is in the part updating
+/// reaches, and is a second way to the node at its other end from a
+/// relaying one: the host takes it only when that node's own link to the
+/// coordinator does not answer.
+pub fn spares_with<'t>(reg: &Registry, t: &'t Topology) -> Vec<(&'t Link, Vec<&'t str>)> {
+    let first = reach_root(t);
+    t.links
+        .iter()
+        .map(|l| (l, spare_relays(reg, t, first, l)))
+        .filter(|(_, relays)| !relays.is_empty())
+        .collect()
 }
 
 /// Ok when `id` is the first coordinator, a node linked straight to it over I2C/UART or a node

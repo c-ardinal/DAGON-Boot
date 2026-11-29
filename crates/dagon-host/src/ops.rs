@@ -189,7 +189,12 @@ impl Silence {
 #[derive(Debug)]
 pub struct NodeOutcome<E> {
     pub node: u8,
+    /// The way the node was written over: its own, or the spare.
     pub target: Target,
+    /// The node's own link did not answer and it was reached over a spare
+    /// ([`Target::spare_of`]), which `target` is: the topology index of the
+    /// node it went through.
+    pub spare: Option<u8>,
     pub outcome: Outcome<E>,
 }
 
@@ -388,24 +393,33 @@ impl<T: Transport, C: HostClock> Host<T, C> {
             .index;
         let planned = plan(&b, &topo, nodes, local)
             .into_iter()
-            .map(|node| Ok((node, self.target_of(&topo, node)?)))
+            .map(|node| {
+                Ok((
+                    node,
+                    self.target_of(&topo, node)?,
+                    self.spare_of(&topo, node),
+                ))
+            })
             .collect::<core::result::Result<Vec<_>, RouteError>>()
             .map_err(Error::Route)?;
 
         let mut out = Vec::new();
         let mut before = Vec::new();
         let mut failed = false;
-        for (node, target) in planned {
-            let (was, outcome) = if failed {
-                (None, Outcome::NotStarted)
+        for (node, own, spare) in planned {
+            let (target, was, outcome) = if failed {
+                (own, None, Outcome::NotStarted)
             } else {
-                self.apply_node(&b, node, target, on_event).await
+                self.apply_node(&b, node, own, spare, on_event).await
             };
             failed |= matches!(outcome, Outcome::Failed(_));
             before.push(was);
             out.push(NodeOutcome {
                 node,
                 target,
+                spare: (target != own)
+                    .then(|| self.through(&topo, target))
+                    .flatten(),
                 outcome,
             });
         }
@@ -510,31 +524,56 @@ impl<T: Transport, C: HostClock> Host<T, C> {
     /// make of it ([`Host::silence`]): [`Outcome::NeedsFirstWrite`] for a
     /// node never reached, a failure that stops the run for one that is
     /// lost or whose history is unknown.
+    /// The node of `topo` that `to`, a way with more than one hop, goes
+    /// through first.
+    fn through(&self, topo: &TopologyView<'_>, to: Target) -> Option<u8> {
+        let first = Target::through(to.hops().get(..1)?)?;
+        (0..topo.node_count())
+            .filter_map(|i| u8::try_from(i).ok())
+            .find(|&i| self.target_of(topo, i) == Ok(first))
+    }
+
+    /// Writes node `node` over its own way `own`, or over `spare` when the
+    /// node does not answer over `own` and does over the spare. Returns the
+    /// way it was written over with the version it kept and the outcome.
+    /// The way is chosen once, at the start: a write that fails part way is
+    /// not taken over by the other way.
     async fn apply_node(
         &mut self,
         b: &BundleView<'_>,
         node: u8,
-        to: Target,
+        own: Target,
+        spare: Option<Target>,
         on_event: &mut dyn FnMut(Event),
-    ) -> (Option<Version>, Outcome<T::Error>) {
-        let st = match self.status(to).await {
-            Ok(st) => st,
+    ) -> (Target, Option<Version>, Outcome<T::Error>) {
+        let (to, st) = match self.status(own).await {
+            Ok(st) => (own, st),
             Err(e) if is_silent(&e) => {
-                let outcome = match self.silence(to).await {
-                    Ok(Silence::NeverReached) => Outcome::NeedsFirstWrite,
-                    Ok(Silence::Lost) => Outcome::Failed(Error::Lost { node }),
-                    Ok(Silence::HistoryUnknown) => Outcome::Failed(Error::HistoryUnknown { node }),
-                    Err(e) => Outcome::Failed(e),
+                let by_spare = match spare {
+                    Some(s) => self.status(s).await.ok().map(|st| (s, st)),
+                    None => None,
                 };
-                return (None, outcome);
+                if let Some(found) = by_spare {
+                    found
+                } else {
+                    let outcome = match self.silence(own).await {
+                        Ok(Silence::NeverReached) => Outcome::NeedsFirstWrite,
+                        Ok(Silence::Lost) => Outcome::Failed(Error::Lost { node }),
+                        Ok(Silence::HistoryUnknown) => {
+                            Outcome::Failed(Error::HistoryUnknown { node })
+                        }
+                        Err(e) => Outcome::Failed(e),
+                    };
+                    return (own, None, outcome);
+                }
             }
-            Err(e) => return (None, Outcome::Failed(e)),
+            Err(e) => return (own, None, Outcome::Failed(e)),
         };
         let outcome = match self.update_with(b, node, to, &st, false, on_event).await {
             Ok(v) => Outcome::Done(v),
             Err(e) => Outcome::Failed(e),
         };
-        (Some(kept(&st)), outcome)
+        (to, Some(kept(&st)), outcome)
     }
 
     async fn update_node(

@@ -138,6 +138,9 @@ pub(crate) fn open<B: BoardDef, const N: usize>(
     static FLASH_DRIVER: StaticCell<FlashDriver<RpFlash>> = StaticCell::new();
     let mut chip = RpFlash::new(flash);
     let serial = serial(&mut chip);
+    #[cfg(feature = "erase-time")]
+    dagon_node::erase_time::DAGON_FLASH_JEDEC
+        .store(chip.jedec_id(), core::sync::atomic::Ordering::Relaxed);
     let flash = SharedFlash::new(FLASH_DRIVER.init(driver(chip)), &REGIONS);
     let mut store = AppStore::new(flash, guard, task, B::ERASE_REGIONS, crate::store::ACTIVE);
     let trial = on_trial(&store.status());
@@ -193,46 +196,85 @@ fn hex(id: &[u8; 8]) -> [u8; 16] {
 #[cfg(feature = "usb")]
 pub use usb_node::*;
 
-#[cfg(feature = "usb")]
-/// Spawns the masking readout of a `masked-time` build on `spawner`, on a
-/// board with a diagnostic LED.
-#[cfg(feature = "masked-time")]
-pub(crate) fn spawn_masked_readout<B: BoardDef>(spawner: embassy_executor::Spawner) {
+#[cfg(all(feature = "masked-time", feature = "erase-time"))]
+compile_error!("masked-time and erase-time both blink on the diagnostic LED: build one at a time");
+
+/// Spawns the readout of a measuring build (`masked-time`, `erase-time`)
+/// on `spawner`, on a board with a diagnostic LED.
+#[cfg(any(feature = "masked-time", feature = "erase-time"))]
+pub(crate) fn spawn_readout<B: BoardDef>(spawner: embassy_executor::Spawner) {
     if let Some(gpio) = B::DIAG_LED {
-        spawner.spawn(masked_readout(gpio, B::DIAG_LED_ACTIVE_HIGH).expect("task pool"));
+        spawner.spawn(readout(gpio, B::DIAG_LED_ACTIVE_HIGH).expect("task pool"));
     }
 }
 
-/// `dagon_node::masked_time::READOUT_AFTER_S` after the start, takes
-/// the diagnostic LED (the one the board definition names) and blinks
-/// the longest masking seen until then, in microseconds, as decimal digit
-/// groups the way a measuring boot core blinks its value: a long dark
-/// pause, then one group per digit (ten blinks for a 0), short dark gaps
-/// between them. The app keeps running.
-#[cfg(feature = "masked-time")]
+/// Seconds without a new erase after which an `erase-time` build blinks
+/// its records: the write that erased has stopped (or moved past its
+/// erase).
+#[cfg(feature = "erase-time")]
+const ERASE_QUIET_S: u64 = 30;
+
+/// Takes the diagnostic LED (the one the board definition names) once
+/// the values are in and blinks them as decimal digit groups the way a
+/// measuring boot core blinks its value: a long dark pause (6 s before
+/// the first value of a round, 2 s before each other), then one group per
+/// digit (ten blinks for a 0), short dark gaps between them. The app
+/// keeps running.
+///
+/// `masked-time`: [`dagon_node::readout::READOUT_AFTER_S`] after the
+/// start, the longest masking in microseconds. `erase-time`:
+/// [`ERASE_QUIET_S`] after the last erase, the four records of
+/// [`dagon_node::erase_time::blinked`] in its order, then the three bytes
+/// of the flash chip's JEDEC ID.
+#[cfg(any(feature = "masked-time", feature = "erase-time"))]
 #[embassy_executor::task]
-async fn masked_readout(gpio: u8, active_high: bool) -> ! {
+async fn readout(gpio: u8, active_high: bool) -> ! {
     use core::sync::atomic::Ordering;
 
     use crate::arm::led;
-    use dagon_node::masked_time::{digits, DAGON_MASKED_MAX_US, READOUT_AFTER_S};
+    use dagon_node::readout::digits;
     use embassy_time::Timer;
 
-    Timer::after_secs(READOUT_AFTER_S).await;
-    let (groups, n) = digits(DAGON_MASKED_MAX_US.load(Ordering::Relaxed));
+    #[cfg(feature = "masked-time")]
+    let values = {
+        Timer::after_secs(dagon_node::readout::READOUT_AFTER_S).await;
+        [dagon_node::masked_time::DAGON_MASKED_MAX_US.load(Ordering::Relaxed)]
+    };
+    #[cfg(feature = "erase-time")]
+    let values = {
+        use dagon_node::erase_time::{blinked, DAGON_ERASE_COUNT};
+        let mut seen = 0;
+        loop {
+            Timer::after_secs(ERASE_QUIET_S).await;
+            let n = DAGON_ERASE_COUNT.load(Ordering::Relaxed);
+            if n > 0 && n == seen {
+                break;
+            }
+            seen = n;
+        }
+        // The flash chip's JEDEC ID after the records: the part erased.
+        let [a, b, c, d] = blinked();
+        let [maker, kind, capacity] = dagon_node::erase_time::jedec_bytes(
+            dagon_node::erase_time::DAGON_FLASH_JEDEC.load(Ordering::Relaxed),
+        );
+        [a, b, c, d, maker, kind, capacity]
+    };
     led::init(gpio, active_high);
     loop {
-        led::set(false);
-        Timer::after_millis(2_000).await;
-        for (i, &blinks) in groups[..n].iter().enumerate() {
-            if i > 0 {
-                Timer::after_millis(800).await;
-            }
-            for _ in 0..blinks {
-                led::set(true);
-                Timer::after_millis(250).await;
-                led::set(false);
-                Timer::after_millis(250).await;
+        for (k, &v) in values.iter().enumerate() {
+            led::set(false);
+            Timer::after_millis(if k == 0 { 6_000 } else { 2_000 }).await;
+            let (groups, n) = digits(v);
+            for (i, &blinks) in groups[..n].iter().enumerate() {
+                if i > 0 {
+                    Timer::after_millis(800).await;
+                }
+                for _ in 0..blinks {
+                    led::set(true);
+                    Timer::after_millis(250).await;
+                    led::set(false);
+                    Timer::after_millis(250).await;
+                }
             }
         }
     }
@@ -279,8 +321,8 @@ mod usb_node {
         let high = crate::exec::start();
         high.spawn(serve(parts.usb, tag, serial, agent, guard, task).expect("task pool"));
         spawner.spawn(feed(guard).expect("task pool"));
-        #[cfg(feature = "masked-time")]
-        super::spawn_masked_readout::<B>(spawner);
+        #[cfg(any(feature = "masked-time", feature = "erase-time"))]
+        super::spawn_readout::<B>(spawner);
         events
     }
 

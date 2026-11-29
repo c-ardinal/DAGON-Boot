@@ -356,6 +356,9 @@ impl OwnAgent for RpAgent {
         self.0.request(frame, via)
     }
     fn replied(&mut self, frame: &[u8], ms: u32) {
+        // The relay calls this once the reply has left (`dagon_relay::pc`).
+        #[cfg(feature = "erase-time")]
+        dagon_node::erase_time::replied(embassy_time::Instant::now().as_millis());
         if let Some(status) = dagon_agent::reply_status(frame) {
             self.0.replied(status, ms)
         }
@@ -494,8 +497,8 @@ pub fn start<B: BoardDef, const N: usize>(
         high.spawn(pio_uart1_task(uart, watch).expect("task pool"));
     }
     spawner.spawn(feed(guard).expect("task pool"));
-    #[cfg(feature = "masked-time")]
-    crate::node::spawn_masked_readout::<B>(spawner);
+    #[cfg(any(feature = "masked-time", feature = "erase-time"))]
+    crate::node::spawn_readout::<B>(spawner);
     events
 }
 

@@ -38,6 +38,21 @@ fn offset(addr: u32, len: usize) -> Result<u32, FlashError> {
         .ok_or(FlashError::Range)
 }
 
+/// Runs the erase `f`, timed in an `erase-time` build ([`crate::erase_clock`]).
+#[cfg(feature = "erase-time")]
+fn measured<R>(f: impl FnOnce() -> R) -> R {
+    dagon_node::erase_time::timed(
+        crate::erase_clock::reference(),
+        crate::erase_clock::app_us,
+        f,
+    )
+}
+
+#[cfg(not(feature = "erase-time"))]
+fn measured<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
+
 impl Flash for F401Flash<'_> {
     fn geometry(&self) -> &[FlashRegion] {
         &FLASH_REGIONS
@@ -54,9 +69,7 @@ impl Flash for F401Flash<'_> {
             return Err(FlashError::Align);
         }
         let off = offset(addr, len as usize)?;
-        self.0
-            .blocking_erase(off, off + len)
-            .map_err(|_| FlashError::Hw)
+        measured(|| self.0.blocking_erase(off, off + len)).map_err(|_| FlashError::Hw)
     }
 
     fn write(&mut self, addr: u32, data: &[u8]) -> Result<(), FlashError> {

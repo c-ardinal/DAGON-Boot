@@ -43,6 +43,8 @@ pub const LINKED_SLOT: u8 = if cfg!(feature = "slot-b") { 1 } else { 0 };
 
 #[cfg(feature = "hal")]
 pub mod boot_link;
+#[cfg(feature = "erase-time")]
+pub mod erase_clock;
 #[cfg(feature = "node")]
 pub mod exec;
 #[cfg(feature = "hal")]

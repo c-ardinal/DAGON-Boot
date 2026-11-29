@@ -14,7 +14,7 @@ build = "build.rs"
 [package.metadata.dagon]
 mcu = "stm32f401re"
 # Firmware clippy runs in CI (scripts/ci_crates.py --firmware-lint).
-lint = { target = "thumbv7em-none-eabihf", features = ["", "conform", "masked-time"] }
+lint = { target = "thumbv7em-none-eabihf", features = ["", "conform", "masked-time", "erase-time"] }
 
 [features]
 # node by default: a generated node names this package without features.
@@ -39,6 +39,11 @@ boot-time = ["dagon-mcu-common/boot-time"]
 # An app built to measure how long DAGON's own code masks interrupts
 # (dagon-node's masked_time): the longest in DAGON_MASKED_MAX_US.
 masked-time = ["dagon-node/masked-time"]
+# An app built to measure what one flash erase costs (dagon-node's
+# erase_time): the longest erase on the cycle counter, the time the
+# embassy-time clock lost over one, the longest watchdog feed gap and the
+# link's recovery, for the ST-LINK to read.
+erase-time = ["node", "dagon-node/erase-time"]
 
 [dependencies]
 dagon-agent = { path = "../../../crates/dagon-agent" }

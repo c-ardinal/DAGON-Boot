@@ -36,6 +36,13 @@ impl RpFlash {
         RpFlash(RpDriver::new_blocking(flash))
     }
 
+    /// The flash chip's JEDEC ID (maker, memory type, capacity), 0 where
+    /// the driver reads none.
+    #[cfg(feature = "erase-time")]
+    pub fn jedec_id(&mut self) -> u32 {
+        self.0.blocking_jedec_id().unwrap_or_default()
+    }
+
     /// 64-bit unique ID of the flash chip (per-board serial number).
     pub fn unique_id(&mut self) -> [u8; UNIQUE_ID_LEN] {
         let mut id = [0u8; UNIQUE_ID_LEN];
@@ -57,6 +64,25 @@ fn hw(e: embassy_rp::flash::Error) -> FlashError {
     }
 }
 
+/// Runs the erase `f`, timed in an `erase-time` build
+/// (`dagon_node::erase_time`): the 64-bit microsecond timer `embassy-time`
+/// reads keeps counting with interrupts masked, so it is both the
+/// reference and the app's clock.
+#[cfg(feature = "erase-time")]
+fn measured<R>(f: impl FnOnce() -> R) -> R {
+    let reference = dagon_node::erase_time::Reference {
+        // The low 32 bits: the reference wraps (`Reference`).
+        ticks: || embassy_time::Instant::now().as_micros() as u32,
+        per_us: 1,
+    };
+    dagon_node::erase_time::timed(reference, || embassy_time::Instant::now().as_micros(), f)
+}
+
+#[cfg(not(feature = "erase-time"))]
+fn measured<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
+
 impl Flash for RpFlash {
     fn geometry(&self) -> &[FlashRegion] {
         &REGIONS
@@ -68,7 +94,7 @@ impl Flash for RpFlash {
 
     fn erase(&mut self, addr: u32, len: u32) -> Result<(), FlashError> {
         let o = off(addr)?;
-        self.0.blocking_erase(o, o + len).map_err(hw)
+        measured(|| self.0.blocking_erase(o, o + len)).map_err(hw)
     }
 
     fn write(&mut self, addr: u32, data: &[u8]) -> Result<(), FlashError> {

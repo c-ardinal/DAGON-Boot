@@ -50,6 +50,25 @@ fn check(addr: u32, len: usize) -> Result<&'static FlashRegion, FlashError> {
     region_for(addr, len).ok_or(FlashError::Range)
 }
 
+/// Runs the erase `f`, timed in an `erase-time` build
+/// (`dagon_node::erase_time`): the system timer `embassy-time` reads keeps
+/// counting while the cache is off, so it is both the reference and the
+/// app's clock.
+#[cfg(feature = "erase-time")]
+fn measured<R>(f: impl FnOnce() -> R) -> R {
+    let reference = dagon_node::erase_time::Reference {
+        // The low 32 bits: the reference wraps (`Reference`).
+        ticks: || embassy_time::Instant::now().as_micros() as u32,
+        per_us: 1,
+    };
+    dagon_node::erase_time::timed(reference, || embassy_time::Instant::now().as_micros(), f)
+}
+
+#[cfg(not(feature = "erase-time"))]
+fn measured<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
+
 impl Flash for EspFlash<'_, '_> {
     fn geometry(&self) -> &[FlashRegion] {
         &REGIONS
@@ -68,10 +87,7 @@ impl Flash for EspFlash<'_, '_> {
         if !addr.is_multiple_of(ERASE_UNIT) || !len.is_multiple_of(ERASE_UNIT) {
             return Err(FlashError::Align);
         }
-        self.storage
-            .borrow_mut()
-            .erase(addr, addr + len)
-            .map_err(|_| FlashError::Hw)
+        measured(|| self.storage.borrow_mut().erase(addr, addr + len)).map_err(|_| FlashError::Hw)
     }
 
     /// Refuses (`Hw`) a write into bytes that do not read as erased, and

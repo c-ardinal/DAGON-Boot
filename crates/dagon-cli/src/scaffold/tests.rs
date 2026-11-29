@@ -2117,6 +2117,44 @@ fn mcu_templates_wire_the_links_the_topology_names() {
         let w = wiring_placeholders(&reg_board, &up, hub).unwrap();
         assert!(w.contains(&("{{if_up_uart}}".into(), "any()".into())));
     }
+    // An RP2040 reached over I2C: its template wires no I2C uplink.
+    let over_i2c = dagon_topology::parse_str(
+        r#"dagon: 2
+name: over-i2c
+nodes:
+  - id: hub
+    mcu: rp2040
+    board: waveshare-rp2040-touch-lcd-1.28
+    role: coordinator
+    port: self-boot
+    tag: hub
+  - id: mid
+    mcu: rp2040
+    role: node
+    port: self-boot
+    tag: mid
+buses:
+  - id: i2c-main
+    kind: i2c
+    controller: i2c0
+    sda: 16
+    scl: 17
+links:
+  - kind: i2c
+    bus: i2c-main
+    ends:
+      - { node: hub, port: i2c0 }
+      - { node: mid, port: i2c0, addr: 0x30, node_pins: { sda: GPIO16, scl: GPIO17 } }
+update:
+  order: [mid, hub]
+"#,
+    )
+    .unwrap();
+    let e = wiring_placeholders(reg, &over_i2c, over_i2c.node("mid").unwrap()).unwrap_err();
+    assert!(
+        e.contains("runs no I2C link from the node nearer the PC"),
+        "{e}"
+    );
     // A PIO UART up and down both on PIO0: refused by name.
     let both =
         dagon_topology::parse_str(&relaying_node("rp2040-with-crystal", "pio-uart", true)).unwrap();
@@ -2142,7 +2180,7 @@ fn mcu_templates_wire_the_links_the_topology_names() {
 /// (both enums come from `dagon_format::with_link_kinds!`), and the kinds
 /// each MCU offers up and down (its table's "Yes" cells).
 const FW_OFFERS: [(&str, &[&str], &[&str]); 3] = [
-    ("rp2040", &["usb-cdc", "uart"], &["uart", "i2c"]),
+    ("rp2040", &["usb-cdc", "uart", "i2c"], &["uart", "i2c"]),
     ("stm32f401re", &["i2c"], &[]),
     ("esp32s3", &["usb-cdc", "uart"], &[]),
 ];

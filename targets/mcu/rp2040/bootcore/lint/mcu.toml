@@ -189,7 +189,7 @@ slow_ppm = 20000
 
 [links]
 down = ["i2c", "uart"]
-up = ["usb-cdc", "uart"]
+up = ["usb-cdc", "uart", "i2c"]
 
 [[part]]
 name = "stage0"

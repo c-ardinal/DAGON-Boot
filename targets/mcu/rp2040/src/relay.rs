@@ -1,5 +1,6 @@
 //! The relay ([`dagon_relay`]) on an RP2040: the PC link ([`Uplink`]: USB
-//! CDC on a coordinator, a UART on a node that relays as a node), its
+//! CDC on a coordinator, a UART or an I2C bus on a node that relays as a
+//! node), its
 //! I2C buses (DAGON mailbox, and I2C_RAW to an STM32 ROM loader) and PIO
 //! UARTs as its links, as many of them as the board wires, and the NRST /
 //! BOOT0 lines of an STM32 node. This
@@ -32,7 +33,7 @@ use static_cell::StaticCell;
 use dagon_mcu_common::link::{Kind, Link, LinkError, Reconnect};
 use dagon_proto::max_payload;
 
-use crate::boot_links::{HwUart, UartTarget};
+use crate::boot_links::{HwUart, I2cTarget, UartTarget};
 use crate::links::{I2cLink, PioStream, RpI2c};
 use crate::node::{self, App, AppAgent, AppEvents, BoardDef, DagonParts};
 use crate::sub::SubLines;
@@ -67,6 +68,14 @@ pub enum Uplink {
     /// is 2 KiB), so only a node wired this way holds one and the PC task
     /// holds a reference.
     Uart(&'static mut UartUp),
+    /// The I2C bus of port `i2c0` from the node nearer the PC, this node a
+    /// target on it at its address (the DAGON mailbox, as its boot core
+    /// answers there): a node that relays as a node. Made by
+    /// [`Uplink::i2c0`]; the bus is then not one of the relay's links
+    /// ([`Links::i2c`] stays `None`).
+    I2c0(&'static mut I2cTarget<'static, I2C0>),
+    /// The same on port `i2c1` ([`Uplink::i2c1`]).
+    I2c1(&'static mut I2cTarget<'static, I2C1>),
 }
 
 /// The UART of an [`Uplink::Uart`], by the port its link end names: the
@@ -111,6 +120,36 @@ impl Link for &'static mut UartUp {
             UartUp::Pio0(l) => l.flush().await,
             UartUp::Pio1(l) => l.flush().await,
         }
+    }
+}
+
+/// An I2C uplink held in its static ([`Uplink::i2c0`]): the target's own
+/// link, the DAGON mailbox.
+impl<T: embassy_rp::i2c::Instance> Link for &'static mut I2cTarget<'static, T> {
+    fn max_payload(&self) -> usize {
+        (**self).max_payload()
+    }
+    fn reconnect(&self) -> Reconnect {
+        (**self).reconnect()
+    }
+    fn kind(&self) -> Kind {
+        (**self).kind()
+    }
+    fn addr(&self) -> u8 {
+        (**self).addr()
+    }
+    async fn read_frame(&mut self) -> Result<&[u8], LinkError> {
+        (**self).read_frame().await
+    }
+    async fn write_frame(&mut self, frame: &[u8]) -> Result<(), LinkError> {
+        (**self).write_frame(frame).await
+    }
+    async fn no_reply(&mut self) -> Result<(), LinkError> {
+        (**self).no_reply().await
+    }
+    /// The held reply has been read before a REBOOT's reset.
+    async fn flush(&mut self) -> Result<(), LinkError> {
+        (**self).flush().await
     }
 }
 
@@ -163,12 +202,27 @@ impl Uplink {
         SPARE.init(uart)
     }
 
+    /// The I2C bus `bus` (port `i2c0`, its pins and interrupt bound by the
+    /// board) as the uplink, this node at 7-bit address `addr` on it. Call
+    /// once: a second call panics.
+    pub fn i2c0(bus: embassy_rp::i2c_slave::I2cSlave<'static, I2C0>, addr: u8) -> Self {
+        static UP: StaticCell<I2cTarget<'static, I2C0>> = StaticCell::new();
+        Uplink::I2c0(UP.init(I2cTarget::new(bus, embassy_rp::pac::I2C0, addr)))
+    }
+
+    /// The I2C bus `bus` of port `i2c1` as the uplink ([`Uplink::i2c0`]).
+    pub fn i2c1(bus: embassy_rp::i2c_slave::I2cSlave<'static, I2C1>, addr: u8) -> Self {
+        static UP: StaticCell<I2cTarget<'static, I2C1>> = StaticCell::new();
+        Uplink::I2c1(UP.init(I2cTarget::new(bus, embassy_rp::pac::I2C1, addr)))
+    }
+
     /// The largest payload a request on it carries: what the node's agent
     /// tells the host in HELLO, so the host's chunks fit the link.
     const fn max_payload(&self) -> usize {
         match self {
             Uplink::Usb => max_payload::USB,
             Uplink::Uart(_) => max_payload::UART,
+            Uplink::I2c0(_) | Uplink::I2c1(_) => max_payload::I2C,
         }
     }
 
@@ -441,6 +495,12 @@ pub fn start<B: BoardDef, const N: usize>(
     setup: Setup,
 ) -> AppEvents {
     const { assert!(N >= TASKS, "the relay needs its guard tasks 0..TASKS") };
+    // One bus is the uplink or a relay link, never both.
+    assert!(
+        !(matches!(links.up, Uplink::I2c0(_)) && links.i2c.is_some()
+            || matches!(links.up, Uplink::I2c1(_)) && links.i2c1.is_some()),
+        "the uplink's I2C bus is not a relay link too"
+    );
     let node::Opened {
         agent,
         serial,
@@ -566,6 +626,10 @@ async fn pc_task(up: Up, relay: RpRelay) -> ! {
         }
         (Uplink::Uart(link), Some(spare)) => serve(relay, Spared::new(link, spare)).await,
         (Uplink::Uart(link), None) => serve(relay, link).await,
+        (Uplink::I2c0(link), Some(spare)) => serve(relay, Spared::new(link, spare)).await,
+        (Uplink::I2c0(link), None) => serve(relay, link).await,
+        (Uplink::I2c1(link), Some(spare)) => serve(relay, Spared::new(link, spare)).await,
+        (Uplink::I2c1(link), None) => serve(relay, link).await,
     }
 }
 

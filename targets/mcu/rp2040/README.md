@@ -143,7 +143,7 @@ kinds this package offers (`links::LINK_KINDS`):
 |---|---|---|
 | `usb-cdc` | Yes | NotYet |
 | `uart` | Yes | Yes |
-| `i2c` | NotYet | Yes |
+| `i2c` | Yes | Yes |
 | `ble` | NotYet | NotYet |
 | `wifi-tcp` | NotYet | NotYet |
 | `ethernet` | NotYet | NotYet |
@@ -156,6 +156,13 @@ kinds this package offers (`links::LINK_KINDS`):
   its link end names (`uart0`/`uart1` the hardware UART, `pio-uart` PIO0,
   `pio-uart1` PIO1); `Reconnect::Persistent`. Its agent tells the UART's
   payload limit in HELLO.
+- Up `i2c`: a node that relays as a node, reached as an I2C target on a
+  bus of the node nearer the PC: `relay::Uplink::i2c0` or `i2c1` with the
+  address its link end gives, on a bus the node does not also drive
+  (`Links::i2c` / `i2c1`; `relay::start` refuses that); `Reconnect::Persistent`.
+  Its agent tells the I2C payload limit in HELLO. The generic template
+  wires no I2C uplink (`dagon new` refuses it by name): a board package
+  builds it.
 - Down `i2c`: I2C0 controller with the DAGON mailbox (`links::I2c`), and
   down `uart`: a PIO UART (`links::Uart`); the board package names the
   pins (`downlink_i2c()`, `downlink_uart()`).

@@ -577,6 +577,32 @@ impl SimNode {
         Some(frame)
     }
 
+    /// The I2C mailbox: returns the response frame; a REBOOT resets the
+    /// node once its reply was read ([`SimNode::hold`] keeps it).
+    pub fn handle_held(&mut self, request: &[u8], now_ms: u64) -> Option<Vec<u8>> {
+        if let Some(reply) = self.enter_rom(request, now_ms) {
+            return Some(reply);
+        }
+        let (frame, reboot) = self.serve(request, now_ms)?;
+        self.reboot_after_read |= reboot;
+        Some(frame)
+    }
+
+    /// Holds `reply` in the I2C mailbox, as a write the node answered
+    /// does; `None` clears it, and a reset after the read with it.
+    pub fn hold(&mut self, reply: Option<Vec<u8>>) {
+        if reply.is_none() {
+            self.reboot_after_read = false;
+        }
+        self.mailbox = reply;
+        self.busy_left = self.busy_reads;
+    }
+
+    /// Whether its ROM loader holds the bus (BOOT0 high at reset).
+    pub fn in_rom(&self) -> bool {
+        self.run == Run::Rom
+    }
+
     /// ENTER_ROM with a method of the definition's `[[rom_entry]]`, to
     /// firmware that answers: the OK reply, and the chip is in its ROM
     /// serial loader from then on. `None`: any other frame.

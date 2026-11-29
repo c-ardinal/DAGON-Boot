@@ -19,7 +19,7 @@ pub fn app_us() -> u64 {
 }
 
 /// Starts the cycle counter and measures its rate against the app's
-/// clock over 10 ms (no erase runs yet): the node's start calls it
+/// clock over 10 ms (no erase runs yet), to the nearest cycle: the node's start calls it
 /// before the first erase.
 pub fn start() {
     // SAFETY: only the trace and cycle counter enable bits are set; no
@@ -33,7 +33,10 @@ pub fn start() {
     let us = u32::try_from(a1.saturating_sub(a0))
         .unwrap_or(u32::MAX)
         .max(1);
-    PER_US.store((c1.wrapping_sub(c0) / us).max(1), Ordering::Relaxed);
+    // To the nearest cycle: truncating 83.99 to 83 would read every erase
+    // 1.2 % long, more than the loss `measure.py` tolerates.
+    let cycles = c1.wrapping_sub(c0);
+    PER_US.store(((cycles + us / 2) / us).max(1), Ordering::Relaxed);
 }
 
 pub fn reference() -> Reference {

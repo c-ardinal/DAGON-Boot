@@ -55,8 +55,10 @@ pub fn check_with(reg: &Registry, t: &Topology) -> Report {
     c.v06();
     c.v07_v08();
     c.v07_every_end();
+    c.v08_every_node();
     c.v09();
     c.v10();
+    c.v10_every_node();
     c.v11();
     c.v12();
     c.v13();
@@ -659,20 +661,19 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// The coordinator's MCU must define what it offers as one (its
-    /// `[coordinator]` section). Only the first coordinator, the one the hub
-    /// rules check: updating skips the further ones (V-23).
+    /// Every coordinator's MCU must define what it offers as one (its
+    /// `[coordinator]` section), the ones updating skips (V-23) as well.
     /// Unknown MCUs are V-06's.
     fn v25(&mut self) {
-        let first = self
+        let coordinators = self
             .t
             .nodes
             .iter()
             .enumerate()
-            .find(|(_, n)| n.role == Role::Coordinator);
-        if let Some((i, n)) = first {
+            .filter(|(_, n)| n.role == Role::Coordinator);
+        for (i, n) in coordinators {
             let Some(m) = self.reg.mcu(&n.mcu) else {
-                return;
+                continue;
             };
             if m.coordinator.is_none() {
                 self.err(
@@ -885,6 +886,64 @@ impl<'a> Ctx<'a> {
                 None => {
                     first.insert(*gpio, path);
                 }
+            }
+        }
+    }
+
+    /// No GPIO of a node but the first coordinator (whose pins `v07_v08`
+    /// covers) is named twice on its own link ends: a further coordinator,
+    /// a node that relays and drives links from its own pins, any node.
+    fn v08_every_node(&mut self) {
+        let first = self.coordinator().map(|c| c.id.as_str());
+        let mut seen: BTreeMap<(&str, u8), String> = BTreeMap::new();
+        let mut clash = Vec::new();
+        for (i, _, k, e) in self.ends() {
+            if Some(e.node.as_str()) == first {
+                continue;
+            }
+            for (path, gpio) in own_gpios(&end_path(i, k), e, true) {
+                match seen.get(&(e.node.as_str(), gpio)) {
+                    Some(prev) => {
+                        clash.push((path, format!("GPIO{gpio} is already used by {prev}")))
+                    }
+                    None => {
+                        seen.insert((e.node.as_str(), gpio), path);
+                    }
+                }
+            }
+        }
+        for (path, msg) in clash {
+            self.err("V-08", path, msg);
+        }
+    }
+
+    /// A node other than the first coordinator (which `v10` covers) runs a
+    /// PIO UART for each link end of its own with `iface: pio-uart` and
+    /// its pins on that end; its MCU has as many PIO state machines as
+    /// they take.
+    fn v10_every_node(&mut self) {
+        let first = self.coordinator().map(|c| c.id.as_str());
+        for n in self.t.nodes.iter().filter(|n| Some(n.id.as_str()) != first) {
+            let Some(c) = self.reg.mcu(&n.mcu).and_then(|m| m.coordinator.as_ref()) else {
+                continue;
+            };
+            let pio_links = self
+                .t
+                .links_at(&n.id)
+                .filter(|(_, l)| l.iface == Some(UartIface::PioUart))
+                .filter(|(_, l)| l.end(&n.id).is_some_and(|e| e.pins.is_some()))
+                .count();
+            let need = pio_links * usize::from(c.pio_uart_state_machines);
+            let have = usize::from(c.pio_state_machines);
+            if need > have {
+                self.err(
+                    "V-10",
+                    "links",
+                    format!(
+                        "'{}': {pio_links} pio-uart links need {need} PIO state machines, {have} exist",
+                        n.id
+                    ),
+                );
             }
         }
     }

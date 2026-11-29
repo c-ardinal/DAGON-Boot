@@ -411,9 +411,10 @@ fn v25_coordinator_mcu_needs_a_coordinator_section() {
         v25[0].message,
         "esp32s3 cannot be the coordinator: its MCU definition has no [coordinator] section"
     );
-    // A second coordinator (here the F401) is V-23's shape, not V-25's.
+    // A second coordinator (here the F401) is V-23's shape, and its MCU is
+    // checked as the first one's is: the F401 defines no [coordinator].
     let two_hubs = DEMO.replacen("role: node", "role: coordinator", 1);
-    assert!(error_rules(&two_hubs).is_empty());
+    assert_eq!(error_rules(&two_hubs), BTreeSet::from(["V-25"]));
     assert_eq!(info_rules(&two_hubs), BTreeSet::from(["V-23"]));
     // An unknown MCU is V-06's alone.
     let unknown = mutate("    mcu: rp2040\n", "    mcu: nope\n");
@@ -908,4 +909,70 @@ fn rules_lists_every_rule_the_checker_gives() {
     let listed: BTreeSet<&str> = dagon_topology::RULES.iter().copied().collect();
     assert_eq!(listed, given);
     assert!(dagon_topology::RULES.windows(2).all(|w| w[0] < w[1]));
+}
+
+#[test]
+fn a_second_coordinator_and_a_node_that_relays_have_their_pins_checked() {
+    // hub2, a second RP2040 coordinator, drives two links from GPIO 26.
+    let rp = |id: &str, role: &str| {
+        format!("  - id: {id}\n    mcu: rp2040\n    board: waveshare-rp2040-touch-lcd-1.28\n    role: {role}\n    port: self-boot\n    flash_map: rp2040-4m\n    tag: {id}\n")
+    };
+    let uart = |near: &str, tx: u8, rx: u8, far: &str| {
+        format!("  - kind: uart\n    iface: pio-uart\n    ends:\n      - {{ node: {near}, port: pio-uart, pins: {{ tx: {tx}, rx: {rx} }} }}\n      - {{ node: {far}, port: uart0 }}\n    baud: 115200\n    control: {{ kind: cooperative, rom_entry: force-download-boot }}\n")
+    };
+    let yaml = |second: &str| {
+        format!(
+            "dagon: 2\nname: two\nnodes:\n{}{}{}{}links:\n{}{}{}update:\n  order: [a, b, hub2, hub]\n",
+            rp("hub", "coordinator"),
+            rp("hub2", "coordinator"),
+            rp("a", "node"),
+            rp("b", "node"),
+            uart("hub", 26, 27, "hub2"),
+            uart("hub2", 26, 27, "a"),
+            second,
+        )
+    };
+    let clash = yaml(&uart("hub2", 26, 28, "b"));
+    let v08: Vec<_> = check_str(&clash)
+        .errors()
+        .filter(|i| i.rule == "V-08")
+        .map(|i| (i.path.clone(), i.message.clone()))
+        .collect();
+    assert_eq!(
+        v08,
+        [(
+            "links[2].ends[0].pins.tx".to_string(),
+            "GPIO26 is already used by links[1].ends[0].pins.tx".to_string()
+        )]
+    );
+    assert!(!error_rules(&yaml(&uart("hub2", 18, 28, "b"))).contains("V-08"));
+}
+
+#[test]
+fn a_node_that_drives_more_pio_uarts_than_its_pio_runs_is_v10() {
+    // A second RP2040 coordinator with five PIO UART links of its own.
+    let mut nodes = String::from("  - id: hub2\n    mcu: rp2040\n    role: coordinator\n    port: self-boot\n    flash_map: rp2040-4m\n    tag: hub2\n");
+    let mut links = String::new();
+    for i in 0..5u8 {
+        nodes.push_str(&format!(
+            "  - id: w{i}\n    mcu: esp32s3\n    role: node\n    port: vendor-stage2\n    tag: w{i}\n"
+        ));
+        links.push_str(&format!(
+            "  - kind: uart\n    iface: pio-uart\n    ends:\n      - {{ node: hub2, port: pio-uart, pins: {{ tx: {}, rx: {} }} }}\n      - {{ node: w{i}, port: uart0 }}\n    control: {{ kind: cooperative, rom_entry: force-download-boot }}\n",
+            2 * i,
+            2 * i + 1
+        ));
+    }
+    let yaml = DEMO
+        .replacen("\nbuses:", &format!("{nodes}\nbuses:"), 1)
+        .replacen("\nrecovery:", &format!("{links}\nrecovery:"), 1);
+    let v10: Vec<_> = check_str(&yaml)
+        .errors()
+        .filter(|i| i.rule == "V-10")
+        .map(|i| i.message.clone())
+        .collect();
+    assert_eq!(
+        v10,
+        ["'hub2': 5 pio-uart links need 10 PIO state machines, 8 exist"]
+    );
 }

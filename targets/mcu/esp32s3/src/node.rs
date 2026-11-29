@@ -245,6 +245,8 @@ async fn bootstrap(p: NodePeripherals<'static>, start: Start, liveness: &'static
     // embassy executor (the documented way to spawn on an InterruptExecutor).
     let spawner = unsafe { Spawner::for_current_executor() }.await;
     spawner.spawn(link_task(p, start, liveness).expect("link task spawned once"));
+    #[cfg(feature = "usb-reattach")]
+    spawner.spawn(crate::usb_reattach::run().expect("re-attach spawned once"));
 }
 
 #[embassy_executor::task]

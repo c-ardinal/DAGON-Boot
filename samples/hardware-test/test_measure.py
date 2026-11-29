@@ -192,6 +192,20 @@ class Verdicts(unittest.TestCase):
                          ("masked_max_us = 76", 7930, 800))
         self.assertIn("| rp2040 | hub, hub2 | 3 | masked_max_us = 76 |", measure.budget_table({"rp2040": b}))
 
+    def test_boot_time_sums_the_checks_of_a_node(self):
+        runs = [dict(measurement="stage0-verify", node="seg", mcu="stm32f401re", verdict="PASS", verify_s=0.031),
+                dict(measurement="decide-time", node="seg", mcu="stm32f401re", verdict="PASS", decide_us=52_400),
+                dict(measurement="decide-time", node="seg", mcu="stm32f401re", verdict="PASS", decide_us=55_000),
+                dict(measurement="stage0-verify", node="hub", mcu="rp2040", verdict="PASS", verify_s_at_most=0.3),
+                dict(measurement="decide-time", node="hub", mcu="rp2040", verdict="PASS", decide_us=80_000),
+                dict(measurement="decide-time", node="watch", mcu="esp32s3", verdict="PASS", decide_us=9_000),
+                dict(measurement="decide-time", node="watch", mcu="esp32s3", verdict="FAIL", decide_us=0)]
+        b = measure.boot_time(runs)
+        self.assertEqual((b["seg"]["total_ms"], b["seg"]["policy"]), (86.0, "V2"))
+        self.assertEqual((b["hub"]["total_ms"], b["hub"]["policy"]), (380.0, "V1 needed"))
+        self.assertEqual((b["watch"]["total_ms"], b["watch"]["policy"]), (None, "undecided"))
+        self.assertIn("| seg | stm32f401re | 31.0 | 55.0 | 86.0 | V2 |", measure.boot_time_table(b))
+
     def test_masked(self):
         r = measure.masked_verdict(38, 12_000)
         self.assertEqual((r["verdict"], r["definition"]), ("PASS", "masked_max_us = 76"))

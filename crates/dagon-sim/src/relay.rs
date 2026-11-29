@@ -359,6 +359,12 @@ impl SimBus {
         }
         loop {
             self.advance_ms(MAILBOX_POLL_MS);
+            // A relaying node's reply is ready only when its own work is
+            // done (the write moved the clock on by it): past the
+            // deadline the firmware has given up polling before it.
+            if self.now_ms > deadline {
+                return None;
+            }
             let mut st = [0u8; STATE_LEN];
             let state = self
                 .i2c_read(port, addr, &mut st)

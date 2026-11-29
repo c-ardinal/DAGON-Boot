@@ -338,3 +338,74 @@ fn a_node_behind_a_relaying_node_on_the_hubs_i2c_bus_is_updated_through_it() {
     let state = block_on(h.status(at("leaf"))).unwrap();
     assert_eq!(state.hello.active_version, v2);
 }
+
+/// A relaying node on the hub's I2C bus that takes longer than the hub's
+/// wait gives no answer to that exchange, as the firmware's mailbox poll
+/// stops at its deadline; within the wait its answer comes back.
+#[test]
+fn an_i2c_relaying_node_slower_than_the_hubs_wait_gives_no_answer() {
+    let reg = dagon_topology::defs::Registry::builtin();
+    let t = described_over_i2c();
+    let (mut relay, _) = dagon_sim::world::build(reg, &t, *key().pk, 3).unwrap();
+    let targets = dagon_host::node_targets(reg, &t, "hub").unwrap();
+    let (_, leaf) = targets.iter().find(|(n, _)| n == "leaf").unwrap();
+    let hop = leaf.clone().unwrap().hops()[1];
+    for (id, mcu) in [("mid", "rp2040"), ("leaf", "stm32f401re")] {
+        let (_, to) = targets.iter().find(|(n, _)| n == id).unwrap();
+        let hops: Vec<(u8, u8)> = to
+            .clone()
+            .unwrap()
+            .hops()
+            .iter()
+            .map(|h| (h.link, h.addr))
+            .collect();
+        let node = relay.node_through(&hops).unwrap();
+        node.provision_core(|m| *key().sk.sign(m, None)).unwrap();
+        node.provision(&img(mcu, id, 0, V1, 0x11), 0).unwrap();
+    }
+    let (&(port, addr), _) = relay.bus.i2c_relays.iter().next().unwrap();
+    let mut hello = vec![0u8; dagon_proto::frame_len(6)];
+    dagon_proto::Frame {
+        flags: 0,
+        seq: 1,
+        cmd: dagon_proto::Cmd::Hello as u8,
+        payload: &[1, 0, 0, 0, 0x40, 0x04],
+    }
+    .encode(&mut hello)
+    .unwrap();
+    let mut out = vec![0u8; 600];
+    let n = dagon_proto::payload::Relay {
+        link: hop.link,
+        addr: hop.addr,
+        timeout_ms: Some(400),
+        route: dagon_proto::payload::Route::EMPTY,
+        inner: &hello,
+    }
+    .encode_frame(0, 2, &mut out)
+    .unwrap();
+    let ask =
+        |relay: &mut dagon_sim::SimRelay, wait| relay.bus.i2c_exchange(port, addr, &out[..n], wait);
+    assert!(
+        ask(&mut relay, 1000).is_some(),
+        "the leaf answers through mid"
+    );
+    let mid = relay.bus.i2c_relays.get_mut(&(port, addr)).unwrap();
+    for s in mid.bus.uart.values_mut() {
+        s.link.silent = true;
+    }
+    let t0 = relay.bus.now_ms;
+    assert!(
+        ask(&mut relay, 1000).is_some(),
+        "mid's own wait of 400 ms fits the hub's"
+    );
+    assert!(relay.bus.now_ms - t0 >= 400);
+    // Its mailbox is ready at the first poll after the work.
+    for n in relay.bus.i2c.get_mut(&port).unwrap() {
+        n.busy_reads = 0;
+    }
+    assert_eq!(
+        ask(&mut relay, 50),
+        None,
+        "mid's 400 ms are past the hub's 50 ms"
+    );
+}

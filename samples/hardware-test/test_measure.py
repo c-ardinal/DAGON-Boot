@@ -206,6 +206,17 @@ class Verdicts(unittest.TestCase):
         self.assertEqual((b["watch"]["total_ms"], b["watch"]["policy"]), (None, "undecided"))
         self.assertIn("| seg | stm32f401re | 31.0 | 55.0 | 86.0 | V2 |", measure.boot_time_table(b))
 
+    def test_boot_time_decides_on_the_unrounded_sum(self):
+        over = [dict(measurement="stage0-verify", node="n", mcu="rp2040", verdict="PASS",
+                     verify_cycles=3_101_000, clock_hz=100_000_000, verify_s=0.031),
+                dict(measurement="decide-time", node="n", mcu="rp2040", verdict="PASS", decide_us=69_010)]
+        b = measure.boot_time(over)["n"]
+        self.assertEqual(b["policy"], "V1 needed")
+        self.assertEqual(b["total_ms"], 100.02)
+        near = [dict(measurement="stage0-verify", node="n", mcu="rp2040", verdict="PASS", verify_s=0.031),
+                dict(measurement="decide-time", node="n", mcu="rp2040", verdict="PASS", decide_us=69_040)]
+        self.assertEqual(measure.boot_time(near)["n"]["policy"], "V1 needed")
+
     def test_masked(self):
         r = measure.masked_verdict(38, 12_000)
         self.assertEqual((r["verdict"], r["definition"]), ("PASS", "masked_max_us = 76"))

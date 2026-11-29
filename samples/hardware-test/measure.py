@@ -583,26 +583,35 @@ def boot_time(results):
     """Per node, from the `result.json` records of `stage0-verify` and
     `decide-time` runs: the longest of each (a blink code gives its upper
     bound), their sum, and whether the sum keeps the boot time target. A
-    node without both is left undecided."""
+    node without both is left undecided. The verdict uses the values at
+    full precision (stage0's cycles over its clock where the record has
+    them); only the shown values are rounded."""
     out = {}
     for r in results:
         if r.get("verdict") != "PASS" or r.get("measurement") not in ("stage0-verify", "decide-time"):
             continue
         b = out.setdefault(r["node"], {"mcu": r["mcu"], "stage0_ms": None, "decide_ms": None})
         if r["measurement"] == "stage0-verify":
-            s = r.get("verify_s", r.get("verify_s_at_most"))
-            k, ms = "stage0_ms", None if s is None else round(s * 1000, 1)
+            if r.get("verify_cycles") is not None and r.get("clock_hz"):
+                s = r["verify_cycles"] / r["clock_hz"]
+            else:
+                s = r.get("verify_s", r.get("verify_s_at_most"))
+            k, ms = "stage0_ms", None if s is None else s * 1000
         else:
-            k, ms = "decide_ms", round(r["decide_us"] / 1000, 1)
+            k, ms = "decide_ms", r["decide_us"] / 1000
         if ms is not None:
             b[k] = ms if b[k] is None else max(b[k], ms)
     for b in out.values():
         parts = (b["stage0_ms"], b["decide_ms"])
-        b["total_ms"] = None if None in parts else round(sum(parts), 1)
+        total = None if None in parts else sum(parts)
         b["policy"] = (
-            "undecided" if b["total_ms"] is None
-            else "V2" if b["total_ms"] <= BOOT_CHECK_TARGET_MS else "V1 needed"
+            "undecided" if total is None
+            else "V2" if total <= BOOT_CHECK_TARGET_MS else "V1 needed"
         )
+        b["total_ms"] = total
+        for k in ("stage0_ms", "decide_ms", "total_ms"):
+            if b[k] is not None:
+                b[k] = round(b[k], 2)
     return out
 
 

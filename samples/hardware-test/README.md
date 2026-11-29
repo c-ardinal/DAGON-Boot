@@ -442,7 +442,9 @@ python samples/hardware-test/measure.py selftest
   allows: `V2` (the signature checked on every boot, as now) when the sum
   is at most 100 ms, the design's target for a boot of a confirmed slot
   without the listen window, else `V1 needed` (a confirmed slot checked by
-  its SHA-256 only). A blink code counts as its upper bound. A node that
+  its SHA-256 only). A blink code counts as its upper bound. The verdict
+  uses the unrounded sum (stage0's cycles over its clock where the record
+  has them); the table shows the values to 0.01 ms. A node that
   lacks either record stays `undecided`.
 - `listen-time`: the boot core with `listen-time` keeps the microseconds
   from its start to the end of the listen window in `DAGON_LISTEN_US` and

@@ -898,6 +898,7 @@ impl<T: Transport, C: HostClock> Host<T, C> {
         let h = self.await_version(to, node, v).await?;
         if h.trial {
             self.confirm_trial(to, v).await?;
+            self.confirmed_on(to, v).await?;
         }
         self.report(on_event, node, phase::CONFIRM, 100, v);
         Ok(())
@@ -928,6 +929,22 @@ impl<T: Transport, C: HostClock> Host<T, C> {
                 _ => return r.map(|_| ()),
             }
         }
+    }
+
+    /// After a CONFIRM's OK: `to` runs `v`, no longer on trial. A CONFIRM
+    /// sent again after a lost answer can reach the node after its trial
+    /// watchdog took it back, and the old version, confirmed already,
+    /// answers it OK too.
+    async fn confirmed_on(&mut self, to: Target, v: Version) -> Result<(), T::Error> {
+        let h = self.hello(to).await?;
+        if h.active_version == v && !h.trial {
+            return Ok(());
+        }
+        Err(Error::WrongVersion {
+            expected: v,
+            running: h.active_version,
+            trial: h.trial,
+        })
     }
 
     /// Polls HELLO after REBOOT until `v` answers (hub: reopening the port).

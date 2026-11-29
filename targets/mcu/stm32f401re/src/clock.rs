@@ -5,6 +5,8 @@
 //! an app's `wiring.rs`, a board package's `def::app_clock`), handed to
 //! embassy-stm32. Nothing here assumes an HSE the board does not state.
 
+use dagon_mcu_common::text::same;
+
 /// What drives the clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -38,21 +40,6 @@ pub struct Setup {
     pub out_hz: u32,
     /// The main PLL; none: the core runs on the source itself.
     pub pll: Option<Pll>,
-}
-
-const fn same(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut i = 0;
-    while i < a.len() {
-        if a[i] != b[i] {
-            return false;
-        }
-        i += 1;
-    }
-    true
 }
 
 const fn need(pll: &[(&str, u32)], name: &str) -> u32 {

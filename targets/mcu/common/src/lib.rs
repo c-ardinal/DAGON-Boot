@@ -3,6 +3,7 @@
 //! the node's services (those are `dagon-node`'s, `targets/mcu/node`), so
 //! a boot image takes them without pulling in the agent:
 //! - [`tag`]: the node's image target tag, checked;
+//! - [`text`]: names compared in `const` code;
 //! - [`link`]: the one frame-link interface of every hop, link kinds;
 //! - [`liveness`]: deadline bookkeeping that gates watchdog feeding, with
 //!   preemption accounting for two-level task layouts;
@@ -36,6 +37,7 @@ pub mod packets;
 pub mod reattach;
 pub mod shared;
 pub mod tag;
+pub mod text;
 pub mod uart;
 pub mod vector;
 #[cfg(any(test, feature = "verify-time"))]

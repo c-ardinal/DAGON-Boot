@@ -22,12 +22,14 @@
 use dagon_agent::{Agent, Config};
 pub use dagon_core::log::LogError;
 use dagon_ed25519::Ed25519Compact;
-use dagon_events::{Published, Watchdog as Periods};
+use dagon_events::Watchdog as Periods;
 use dagon_format::header::{port_kind, target_tag, ImageHeader, HEADER_SIZE};
 use dagon_format::Version;
 use dagon_mcu_common::link::LinkError;
 pub use dagon_node::hooks::{always, App, AppEvents, BoardCore, Confirm, NodeChain, SelfCheck};
-use dagon_node::hooks::{node_chain, run_start, BoardExtension, Events, Taken, UserExtensions};
+use dagon_node::hooks::{
+    node_chain, published, run_start, BoardExtension, Events, Taken, UserExtensions,
+};
 use dagon_node::serve::{serve as dagon_serve, Exit, ServeHost};
 use dagon_port::{SlotStore, Watchdog};
 use dagon_proto::max_payload;
@@ -198,13 +200,7 @@ fn agent(
     static EVENTS: StaticCell<Events> = StaticCell::new();
     let periods = Periods::new(layout::TRIAL_WDT_MS, layout::CONFIRMED_WDT_MS);
     let now_us: fn() -> u64 = || Instant::now().as_micros();
-    #[cfg(feature = "masked-time")]
-    let made = Published::timed(dagon_node::masked_time::ring_timing(|| {
-        embassy_time::Instant::now().as_micros()
-    }));
-    #[cfg(not(feature = "masked-time"))]
-    let made = Published::new();
-    let events = EVENTS.init(made);
+    let events = EVENTS.init(published(now_us));
     let (chain, reader) = node_chain(events, board, exts, self_check, now_us, periods);
     let verifier = Ed25519Compact::new(crate::PUBKEY);
     #[allow(unused_mut)]

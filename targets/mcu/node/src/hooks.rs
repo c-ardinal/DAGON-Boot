@@ -23,6 +23,21 @@ pub const RECENT: usize = 8;
 /// A node's published events.
 pub type Events = Published<AppSnapshot, RECENT>;
 
+/// A node's published events as its start makes them: in a build that
+/// measures how long DAGON masks interrupts (`masked-time`), their ring's
+/// critical section is timed with `now_us`
+/// ([`crate::masked_time::ring_timing`]); otherwise `now_us` is unused.
+pub fn published(now_us: fn() -> u64) -> Events {
+    #[cfg(feature = "masked-time")]
+    let made = Published::timed(crate::masked_time::ring_timing(now_us));
+    #[cfg(not(feature = "masked-time"))]
+    let made = {
+        let _ = now_us;
+        Published::new()
+    };
+    made
+}
+
 /// Read access to a node's published events, which the start returns to
 /// the application: the latest [`AppSnapshot`] with the last event
 /// (waitable) and the recent events.

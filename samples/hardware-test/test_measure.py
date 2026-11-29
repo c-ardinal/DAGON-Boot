@@ -336,8 +336,13 @@ class Runs(unittest.TestCase):
             self.reads.append((chip, probe, address))
             return [(words or {}).get(address, 0)], ["probe-rs"]
 
-        return measure.measure(a, name, flash=flash, read=read, wait=lambda s: None,
-                               ask=lambda q: answer)
+        # One answer for every question, or answers by the question's start.
+        def ask(q):
+            if isinstance(answer, dict):
+                return next(v for k, v in answer.items() if q.startswith(k))
+            return answer
+
+        return measure.measure(a, name, flash=flash, read=read, wait=lambda s: None, ask=ask)
 
     def test_probe_rs_node_measured_and_written_back(self):
         proj = self.project({"kind": "probe-rs", "chip": "STM32F401RETx"})
@@ -453,18 +458,21 @@ class Runs(unittest.TestCase):
         self.assertEqual((r["unit_max_ms"], r["feed_gap_max_ms"], r["watchdog_margin_ms"]), (4000, 2100, 5900))
         self.assertEqual((r["clock_continues"], r["recover_max_ms"], r["verdict"]), (True, 12, "PASS"))
 
-    def test_erase_time_without_a_probe_takes_four_values_and_the_board_s_part(self):
+    def test_erase_time_without_a_probe_takes_its_values_and_the_board_s_part(self):
         proj = self.project({"kind": "uf2-drive"}, mcu="rp2040")
         self.erase_app(proj, "{ unit = 0x1000, unit_max_ms = { unverified = 500 } }")
         (proj / "boot/n/board.toml").write_text("[flash]\nerase_regions = [{ unit = 0x1000, unit_max_ms = 400 }]\n")
         self.cargo = self.app_cargo
-        self.assertEqual(self.run_it(self.args(proj, drive="E:"), name="erase-time", answer="4 5"), 0)
+        # W25Q128JV answers EF 40 18: 239, 64 and 24 in digit groups.
+        answers = {"flash maker": "2 3 9", "flash type": "6 4", "flash capacity": "2 4", "": "4 5"}
+        self.assertEqual(self.run_it(self.args(proj, drive="E:"), name="erase-time", answer=answers), 0)
         self.assertEqual(self.reads, [])
         r = measure.json.loads(next((self.root / "rec").glob("*/result.json")).read_text())
         # 45 ms erases, 45 ms lost: the board's 400 ms part, not the MCU's 500;
         # the 45 ms feed gap as the node records it, the loss already in.
         self.assertEqual((r["erase_max_us"], r["unit_max_ms"], r["unit_max_unverified"]), (45_000, 400, False))
         self.assertEqual((r["clock_continues"], r["feed_gap_max_ms"]), (False, 45))
+        self.assertEqual((r["flash_jedec"], r["flash_capacity_bytes"]), ("EF4018", 16 * 1024 * 1024))
 
     def test_a_probe_without_its_chip_is_refused_before_any_write(self):
         proj = self.project({"kind": "uf2-drive"}, mcu="rp2040")

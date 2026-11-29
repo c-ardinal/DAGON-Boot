@@ -454,6 +454,18 @@ def erase_limits(project, node, d):
     return worst, unverified, d.get("watchdog", {}).get("confirmed_ms")
 
 
+def flash_part(maker, kind, capacity):
+    """The flash chip's JEDEC ID from its three blinked bytes: the ID as
+    hex and the capacity it names (2 to the capacity byte, in bytes; none
+    for 0, a chip that answered no ID)."""
+    if not all(0 <= v <= 0xFF for v in (maker, kind, capacity)):
+        raise ValueError(f"a JEDEC ID byte is out of range: {maker} {kind} {capacity}")
+    return {
+        "flash_jedec": f"{maker:02X}{kind:02X}{capacity:02X}",
+        "flash_capacity_bytes": 1 << capacity if 0 < capacity < 32 else None,
+    }
+
+
 def erase_verdict(rec, unit_max_ms, unverified, period_ms):
     """What one erase costs (lifecycle-events 11.3) from the records of an
     `erase-time` build: PASS when an erase was timed, the longest is within
@@ -677,13 +689,16 @@ def measure(a, name, flash=run_flash, read=probe_read, wait=time.sleep, ask=inpu
                 log({"command": cmd, **rec})
             else:
                 print(f"{ERASE_QUIET_S} s after the last erase, the board's diagnostic light (the display "
-                      "backlight on the Waveshare RP2040-Touch-LCD-1.28) blinks four values, each after a "
+                      "backlight on the Waveshare RP2040-Touch-LCD-1.28) blinks seven values, each after a "
                       "dark pause (6 s before the first): the longest erase ms, the clock lost ms, the "
-                      "longest feed gap ms and the recovery ms. Count the blinks of each digit group "
+                      "longest feed gap ms, the recovery ms, then the flash chip's JEDEC ID as three "
+                      "bytes (maker, type, capacity). Count the blinks of each digit group "
                       "(ten blinks for a 0).")
                 vals = [groups_value(ask(f"{what} groups: ")) for what in
-                        ("erase", "clock lost", "feed gap", "recovery")]
+                        ("erase", "clock lost", "feed gap", "recovery",
+                         "flash maker", "flash type", "flash capacity")]
                 rec = dict(zip(keys, [vals[0] * 1000, 1 if vals[0] else 0, vals[1] * 1000, vals[2], vals[3]]))
+                result.update(flash_part(*vals[4:]))
                 log({"groups": vals})
             unit_max, unverified, period = erase_limits(a.project, a.node, d)
             result.update(erase_verdict(rec, unit_max, unverified, period))

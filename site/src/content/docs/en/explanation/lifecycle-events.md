@@ -1438,4 +1438,5 @@ rest: the longest erase of one unit, the time the app's clock lost over
 one (the STM32F401 times on its cycle counter, which checks the timer's
 continuation), the longest gap between two feeds of the hardware
 watchdog, and the longest time from the end of an erase to the next reply
-sent.
+sent. On the RP2040 it also records the flash chip's JEDEC ID, which names
+the part whose datasheet gives the board's erase time.

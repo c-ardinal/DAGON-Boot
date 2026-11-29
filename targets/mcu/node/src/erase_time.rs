@@ -19,7 +19,10 @@
 //!   to the reply that followed it having left (the parent's retry
 //!   answered), on the app's clock, rounded up to a whole millisecond (at
 //!   least 1 once a reply was recorded, 0 while none was): the replies go
-//!   through [`Replies`].
+//!   through [`Replies`];
+//! - [`DAGON_FLASH_JEDEC`]: the JEDEC ID the flash chip answered at the
+//!   start (maker, memory type, capacity in its low three bytes), on an
+//!   MCU package that reads one: the part whose erase time is measured.
 //!
 //! Loads and stores only: the targets include ARMv6-M, and an erase may
 //! run with interrupts masked. The records are written by one task at a
@@ -48,6 +51,17 @@ pub static DAGON_FEED_GAP_MAX_MS: AtomicU32 = AtomicU32::new(0);
 /// milliseconds, at least 1 once a reply was recorded.
 #[no_mangle]
 pub static DAGON_RECOVER_MAX_MS: AtomicU32 = AtomicU32::new(0);
+
+/// The flash chip's JEDEC ID (0x00MMTTCC), 0 where none was read.
+#[no_mangle]
+pub static DAGON_FLASH_JEDEC: AtomicU32 = AtomicU32::new(0);
+
+/// The three bytes of a JEDEC ID, maker first, as a board with no probe
+/// blinks them after [`blinked`].
+pub fn jedec_bytes(id: u32) -> [u32; 3] {
+    let [_, maker, kind, capacity] = id.to_be_bytes();
+    [maker, kind, capacity].map(u32::from)
+}
 
 /// No time recorded yet.
 const NONE: u32 = u32::MAX;
@@ -222,6 +236,12 @@ mod tests {
     }
 
     // One test: the records are global.
+    #[test]
+    fn a_jedec_id_blinks_maker_type_and_capacity() {
+        // W25Q128JV: Winbond, SPI type 0x40, 2^24 bytes.
+        assert_eq!(jedec_bytes(0x00EF_4018), [0xEF, 0x40, 0x18]);
+    }
+
     #[test]
     fn an_erase_its_lost_clock_the_feed_gap_and_the_recovery_are_kept() {
         // A reference about to wrap.

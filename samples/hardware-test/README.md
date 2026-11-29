@@ -460,11 +460,16 @@ python samples/hardware-test/measure.py selftest
   and stop that write with Ctrl-C once it shows the node's transfer: the
   erase is done by then, and a write that finishes restarts the node,
   which loses the records. Then press Enter for the probe read. Without a
-  probe, an RP2040 app blinks four values on its diagnostic LED 30 s after
+  probe, an RP2040 app blinks seven values on its diagnostic LED 30 s after
   the last erase, each after a dark pause (6 s before the first, 2 s
   before the others): the longest erase in ms, the clock lost in ms, the
-  longest feed gap and the recovery; the script asks for the groups of
-  each. An ESP32-S3 is read with `--probe` and `--chip esp32s3` as for
+  longest feed gap, the recovery, and the three bytes of the flash chip's
+  JEDEC ID (maker, memory type, capacity; `DAGON_FLASH_JEDEC`); the script
+  asks for the groups of each and records the ID as `flash_jedec` (for
+  example `EF4018`, a Winbond W25Q128JV) with the capacity it names
+  (`flash_capacity_bytes`). That ID names the board's flash part, whose
+  datasheet tSE (sector erase, maximum) is the `unit_max_ms` to write in
+  the board's `[flash]`. An ESP32-S3 is read with `--probe` and `--chip esp32s3` as for
   `masked-time`. PASS when an erase was timed, the longest is at most the
   definition's `unit_max_ms` (the board's `[flash] erase_regions` over the
   MCU's, `boot/<id>/board.toml` and `mcu.toml`), the watchdog's confirmed

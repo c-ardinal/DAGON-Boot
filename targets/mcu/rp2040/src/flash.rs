@@ -36,6 +36,13 @@ impl RpFlash {
         RpFlash(RpDriver::new_blocking(flash))
     }
 
+    /// The flash chip's JEDEC ID (maker, memory type, capacity), 0 where
+    /// the driver reads none.
+    #[cfg(feature = "erase-time")]
+    pub fn jedec_id(&mut self) -> u32 {
+        self.0.blocking_jedec_id().unwrap_or_default()
+    }
+
     /// 64-bit unique ID of the flash chip (per-board serial number).
     pub fn unique_id(&mut self) -> [u8; UNIQUE_ID_LEN] {
         let mut id = [0u8; UNIQUE_ID_LEN];

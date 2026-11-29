@@ -138,6 +138,9 @@ pub(crate) fn open<B: BoardDef, const N: usize>(
     static FLASH_DRIVER: StaticCell<FlashDriver<RpFlash>> = StaticCell::new();
     let mut chip = RpFlash::new(flash);
     let serial = serial(&mut chip);
+    #[cfg(feature = "erase-time")]
+    dagon_node::erase_time::DAGON_FLASH_JEDEC
+        .store(chip.jedec_id(), core::sync::atomic::Ordering::Relaxed);
     let flash = SharedFlash::new(FLASH_DRIVER.init(driver(chip)), &REGIONS);
     let mut store = AppStore::new(flash, guard, task, B::ERASE_REGIONS, crate::store::ACTIVE);
     let trial = on_trial(&store.status());
@@ -221,7 +224,8 @@ const ERASE_QUIET_S: u64 = 30;
 /// `masked-time`: [`dagon_node::readout::READOUT_AFTER_S`] after the
 /// start, the longest masking in microseconds. `erase-time`:
 /// [`ERASE_QUIET_S`] after the last erase, the four records of
-/// [`dagon_node::erase_time::blinked`] in its order.
+/// [`dagon_node::erase_time::blinked`] in its order, then the three bytes
+/// of the flash chip's JEDEC ID.
 #[cfg(any(feature = "masked-time", feature = "erase-time"))]
 #[embassy_executor::task]
 async fn readout(gpio: u8, active_high: bool) -> ! {
@@ -248,7 +252,12 @@ async fn readout(gpio: u8, active_high: bool) -> ! {
             }
             seen = n;
         }
-        blinked()
+        // The flash chip's JEDEC ID after the records: the part erased.
+        let [a, b, c, d] = blinked();
+        let [maker, kind, capacity] = dagon_node::erase_time::jedec_bytes(
+            dagon_node::erase_time::DAGON_FLASH_JEDEC.load(Ordering::Relaxed),
+        );
+        [a, b, c, d, maker, kind, capacity]
     };
     led::init(gpio, active_high);
     loop {

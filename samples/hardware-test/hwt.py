@@ -31,7 +31,7 @@ HERE = Path(__file__).resolve().parent
 PROMPT = "continue? [y/N] "
 # dagon commands that can write to a board; cli() marks the run as written
 # before starting one, so no call site can forget.
-MUTATING = {"deploy", "apply", "rollback", "flash", "provision", "rescue"}
+MUTATING = {"deploy", "apply", "rollback", "flash", "provision", "rescue", "recover"}
 
 LINE = re.compile(
     r"^(?P<id>[\w-]+): version (?P<version>\S+)(?P<trial> \(on trial\))?, mcu (?P<mcu>\S+), "
@@ -562,6 +562,8 @@ class Run:
             return self.erase(name, s, before)
         if kind == "spoil":
             return self.spoil(name, s, before)
+        if kind == "recover":
+            return self.recover(name, s, before)
         if kind == "unplug":
             return self.unplug(name, s, before)
         if kind == "plug":
@@ -597,6 +599,26 @@ class Run:
         check_on(st, node, want, flipped_from=before[node]["active"])
         unchanged(before, st, [k for k in self.nodes if k != node])
         return rc, cmd, log, st
+
+    def recover(self, name, s, before):
+        """dagon recover: the node's recovery agent rewritten through its ROM
+        serial loader over the hub's UART link (ENTER_ROM, UART_RAW), from
+        the signed agent the first write left (factory.img). The node must
+        answer again on the app it ran, confirmed; the others unchanged."""
+        node = s["node"]
+        expect(settled(before[node]), f"{node}: not on a confirmed version; not recovered")
+        agent = provision_dir(self.project) / node / "factory.img"
+        expect(agent.is_file() and agent.stat().st_size > 0,
+               f"{agent} missing or empty: write the node once with this DAGON's `dagon flash`")
+        args = ["recover", "--node", node, "--agent", str(agent), "--key", self.key, "--yes"]
+        rc, text, cmd, log = self.cli(args, name)
+        expect(rc == 0, f"recover rc={rc} (see {log.name})")
+        done = [l for l in text.splitlines() if l.startswith(f"{node}: recovery agent ")]
+        expect(done and done[-1].endswith("written, the node answers again"),
+               f"no '{node}: recovery agent ... written' line (see {log.name})")
+        st = self.wait_settled({node: before[node]["version"]}, f"{name}-after")
+        unchanged(before, st, self.nodes)
+        return cmd, rc, log, st, done[-1]
 
     def unplug(self, name, s, before):
         """A person turns the node off (asked through `ask`): it must then
@@ -1759,6 +1781,10 @@ def fake_dagon(argv):
         n["slots"]["AB"[n["active"]]][0] = "Written"
         n["slots"]["AB"[other]][0] = "Confirmed"
         n["active"], n["version"] = other, n["slots"]["AB"[other]][1]
+    elif args[0] == "recover":
+        k = args[args.index("--node") + 1]
+        print(f"{k}: rom (1.0.0)")
+        print(f"{k}: recovery agent 1.0.0 written, the node answers again")
     elif args[0] == "erase":  # stands in for probe-rs erase of node args[1]
         st.setdefault("silent", []).append(args[1])
     elif args[0] == "deploy":  # the ROM path only: plan, ROM question, ROM write of the silent nodes
@@ -1851,6 +1877,18 @@ def selftest_operator():
         assert rc == 1 and note == "stopped: lost (watch)" and st["hub"]["version"] == "2.0.1", (rc, note)
         cmd, rc, log, st, note = r.step("silent", 2, {"do": "plug", "node": "watch"})
         assert st["watch"]["version"] == "2.0.1" and not r.unplugged and len(asked) == 2, note
+        try:
+            r.step("silent", 4, {"do": "recover", "node": "watch"})
+            raise AssertionError("recovered without the agent of the first write")
+        except Fail as e:
+            assert "factory.img missing" in str(e) and "recover" not in json.loads(state.read_text())["calls"]
+        agent = tmp / "out" / "provision" / "watch" / "factory.img"
+        agent.parent.mkdir(parents=True)
+        agent.write_bytes(b"agent")
+        cmd, rc, log, st, note = r.step("silent", 4, {"do": "recover", "node": "watch"})
+        assert rc == 0 and note.endswith("the node answers again") and st["watch"]["version"] == "2.0.1", note
+        assert r.wrote and "--yes" in cmd and str(agent) in cmd, cmd
+
         try:
             r.step("silent", 3, {"do": "unplug", "node": "watch", "case": "never reached"})
             raise AssertionError("a lost node passed as never reached")

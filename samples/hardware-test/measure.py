@@ -14,6 +14,7 @@ normal build back. See README.md, "Measurements".
                                     [--probe <sel>] [--chip <chip>] [--drive <dir>] [--out <dir>]
     python measure.py erase-time    (the same arguments as masked-time)
     python measure.py budgets       <record folder>...
+    python measure.py boot-time     <record folder>...
     python measure.py restore       --project <project>
     python measure.py selftest
 
@@ -571,6 +572,58 @@ def budget_table(out):
     return "\n".join(rows)
 
 
+# The time a boot of a confirmed slot spends checking images, the listen
+# window left out: the design's boot time target (design 18.2, appendix L
+# (d)). Over it, the boot core would check a confirmed slot by its SHA-256
+# only (V1) instead of its signature too (V2, what it does).
+BOOT_CHECK_TARGET_MS = 100
+
+
+def boot_time(results):
+    """Per node, from the `result.json` records of `stage0-verify` and
+    `decide-time` runs: the longest of each (a blink code gives its upper
+    bound), their sum, and whether the sum keeps the boot time target. A
+    node without both is left undecided. The verdict uses the values at
+    full precision (stage0's cycles over its clock where the record has
+    them); only the shown values are rounded."""
+    out = {}
+    for r in results:
+        if r.get("verdict") != "PASS" or r.get("measurement") not in ("stage0-verify", "decide-time"):
+            continue
+        b = out.setdefault(r["node"], {"mcu": r["mcu"], "stage0_ms": None, "decide_ms": None})
+        if r["measurement"] == "stage0-verify":
+            if r.get("verify_cycles") is not None and r.get("clock_hz"):
+                s = r["verify_cycles"] / r["clock_hz"]
+            else:
+                s = r.get("verify_s", r.get("verify_s_at_most"))
+            k, ms = "stage0_ms", None if s is None else s * 1000
+        else:
+            k, ms = "decide_ms", r["decide_us"] / 1000
+        if ms is not None:
+            b[k] = ms if b[k] is None else max(b[k], ms)
+    for b in out.values():
+        parts = (b["stage0_ms"], b["decide_ms"])
+        total = None if None in parts else sum(parts)
+        b["policy"] = (
+            "undecided" if total is None
+            else "V2" if total <= BOOT_CHECK_TARGET_MS else "V1 needed"
+        )
+        b["total_ms"] = total
+        for k in ("stage0_ms", "decide_ms", "total_ms"):
+            if b[k] is not None:
+                b[k] = round(b[k], 2)
+    return out
+
+
+def boot_time_table(out):
+    """`boot-time` as a Markdown table, one row per node."""
+    cols = ["node", "mcu", "stage0_ms", "decide_ms", "total_ms", "policy"]
+    rows = ["| " + " | ".join(cols) + f" |  (target {BOOT_CHECK_TARGET_MS} ms)", "|" + "---|" * len(cols)]
+    for node, b in sorted(out.items()):
+        rows.append("| " + " | ".join(node if c == "node" else str(b[c] if b[c] is not None else "-") for c in cols) + " |")
+    return "\n".join(rows)
+
+
 # ---- runs --------------------------------------------------------------
 
 
@@ -756,8 +809,9 @@ def main(argv=None):
         s.add_argument("--drive", help="UF2 drive the node is written through (a UF2 writer)")
         s.add_argument("--port", help="serial port the node is written through (an espflash writer)")
         s.add_argument("--out", help="record folder (default ~/dagon-measure)")
-    g = sub.add_parser("budgets")
-    g.add_argument("records", nargs="+", help="record folders (each holding result.json, or a folder of them)")
+    for name in ("budgets", "boot-time"):
+        g = sub.add_parser(name)
+        g.add_argument("records", nargs="+", help="record folders (each holding result.json, or a folder of them)")
     r = sub.add_parser("restore")
     r.add_argument("--project", required=True)
     sub.add_parser("selftest")
@@ -766,10 +820,13 @@ def main(argv=None):
         for f in restore(a.project):
             print(f"put back {f}")
         return 0
-    if a.cmd == "budgets":
+    if a.cmd in ("budgets", "boot-time"):
         results = [json.loads(f.read_text(encoding="utf-8"))
                    for d in a.records for f in sorted(Path(d).rglob("result.json"))]
-        print(budget_table(budgets(results)))
+        if a.cmd == "budgets":
+            print(budget_table(budgets(results)))
+        else:
+            print(boot_time_table(boot_time(results)))
         return 0
     if a.cmd == "selftest":
         import unittest

@@ -120,6 +120,10 @@ pub struct LocalNode {
     /// The other nodes that relay as a node, by topology index, each with
     /// the relay table of its MCU: the nodes a target may be behind.
     pub relays: Vec<(u8, Vec<RelayLinkDef>)>,
+    /// The nodes, by topology index, whose MCU answers over a link that
+    /// closes a ring (`[relay] answers_on_spare`): the only nodes a spare
+    /// reaches ([`Target::spare_of`]).
+    pub answers_on_spare: Vec<u8>,
 }
 
 /// Why a request to a node has no target; nothing was sent. Nodes are
@@ -238,32 +242,73 @@ impl Target {
             let (_, t) = me.relays.iter().find(|(i, _)| *i == at)?;
             Some(t.as_slice())
         };
-        // Each node reached, with the node before it on the way from `local`.
-        let mut before: Vec<(u8, u8)> = Vec::new();
-        let mut frontier = alloc::vec![local];
-        while !frontier.is_empty() && before.iter().all(|(n, _)| *n != node) {
-            let mut next = Vec::new();
-            for at in frontier.into_iter().filter(|at| table(*at).is_some()) {
-                for far in links.iter().filter_map(|l| l.other(at)).map(|e| e.node) {
-                    if far != local && before.iter().all(|(n, _)| *n != far) {
-                        before.push((far, at));
-                        next.push(far);
+        // The chain over the links each node relays over (`strict`), or over
+        // every link: a node found over a link its node before cannot relay
+        // over is no step of a route and hides a way that is, so only when
+        // no route is found does the search over every link name the step
+        // that is missing.
+        let chain = |strict: bool| {
+            // Each node reached, with the node before it on the way from `local`.
+            let mut before: Vec<(u8, u8)> = Vec::new();
+            let mut frontier = alloc::vec![local];
+            while !frontier.is_empty() && before.iter().all(|(n, _)| *n != node) {
+                let mut next = Vec::new();
+                for at in frontier {
+                    let Some(t) = table(at) else { continue };
+                    let over = links.iter().filter_map(|l| {
+                        let far = l.other(at)?.node;
+                        (!strict || hop(core::slice::from_ref(l), at, far, t).is_ok())
+                            .then_some(far)
+                    });
+                    for far in over {
+                        if far != local && before.iter().all(|(n, _)| *n != far) {
+                            before.push((far, at));
+                            next.push(far);
+                        }
                     }
                 }
+                frontier = next;
             }
-            frontier = next;
+            let mut hops = Vec::new();
+            let mut far = node;
+            while far != local {
+                let Some(&(_, near)) = before.iter().find(|(n, _)| *n == far) else {
+                    return Err(RouteError::NoLink { local, node });
+                };
+                hops.push(hop(&links, near, far, table(near).expect("relays"))?);
+                far = near;
+            }
+            hops.reverse();
+            Target::through(&hops).ok_or(RouteError::NoLink { local, node })
+        };
+        chain(true).or_else(|_| chain(false))
+    }
+
+    /// The second way to topology node `node` from `me`, for when the link
+    /// joining it straight to the node the PC is connected to does not
+    /// answer: [`Target::of_node_through`] without that link, so through a
+    /// node of `me.relays` and a link that closes a ring (a spare,
+    /// `dagon_topology::spares_with`). `None` for a node no link joins
+    /// straight to that node, and when no such chain reaches it.
+    pub fn spare_of(
+        topology: impl IntoIterator<Item = TopoLink>,
+        me: &LocalNode,
+        node: u8,
+    ) -> Option<Target> {
+        let local = me.index;
+        let (direct, others): (Vec<TopoLink>, Vec<TopoLink>) = topology
+            .into_iter()
+            .partition(|l| l.end(local).is_some() && l.end(node).is_some());
+        if local == node || direct.is_empty() || !me.answers_on_spare.contains(&node) {
+            return None;
         }
-        let mut hops = Vec::new();
-        let mut far = node;
-        while far != local {
-            let Some(&(_, near)) = before.iter().find(|(n, _)| *n == far) else {
-                return Err(RouteError::NoLink { local, node });
-            };
-            hops.push(hop(&links, near, far, table(near).expect("relays"))?);
-            far = near;
-        }
-        hops.reverse();
-        Target::through(&hops).ok_or(RouteError::NoLink { local, node })
+        // Over a link at the connected node to a node that relays, and from
+        // there over the spare to `node`: `node` answers over the spare, and
+        // no node in between receives over one.
+        let way = others
+            .into_iter()
+            .filter(|l| l.end(local).is_some() || l.end(node).is_some());
+        Target::of_node_through(way, me, node).ok()
     }
 }
 
@@ -344,10 +389,17 @@ pub fn local_node(
             Some((at(&other.id)?, m.relay_link_defs()))
         })
         .collect();
+    let answers_on_spare = topo
+        .nodes
+        .iter()
+        .filter(|other| reg.mcu(&other.mcu).is_some_and(|m| m.answers_on_spare()))
+        .filter_map(|other| at(&other.id))
+        .collect();
     Ok(LocalNode {
         index,
         links: m.relay_link_defs(),
         relays,
+        answers_on_spare,
     })
 }
 

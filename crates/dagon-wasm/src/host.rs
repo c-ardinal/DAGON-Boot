@@ -499,6 +499,8 @@ fn outcome_js(r: &NodeOutcome<JsValue>) -> JsValue {
     let o = Object::new();
     set(&o, "node", r.node.into());
     set(&o, "target", target_js(r.target));
+    // The node the write went through when the node's own link did not answer.
+    set(&o, "spare", r.spare.map_or(JsValue::NULL, JsValue::from));
     let (kind, version, why) = match &r.outcome {
         Outcome::Done(v) => ("done", JsValue::from(v.raw()), JsValue::NULL),
         Outcome::Failed(e) => ("failed", JsValue::NULL, failure_js(e)),

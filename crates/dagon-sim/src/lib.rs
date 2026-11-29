@@ -40,7 +40,7 @@ pub use esp_rom::SimEspRom;
 pub use flash::{CutPoint, FlashOp, OpKind, SimFlash};
 pub use link::SimLink;
 pub use node::{Run, SimNode, TrialApp};
-pub use relay::{FrameCutter, SimBus, SimPort, SimRelay, SimStream};
+pub use relay::{FrameCutter, SimBus, SimPort, SimRelay, SimStream, Spare};
 pub use rng::SimRng;
 pub use rom::SimRom;
 pub use store::{Layout, SimStore};

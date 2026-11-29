@@ -59,3 +59,48 @@ pub(crate) fn relayed<'t>(
     }
     via
 }
+
+/// The ends of link `l` that relay over it as a node when `l` closes a ring: a link
+/// of a kind updating uses between two nodes each linked straight to the
+/// first coordinator over such a link. Through a relaying end, `l` is a
+/// second way to the node at its other end, used only when that node's own
+/// link to the coordinator does not answer, when that node answers over `l`
+/// (`[relay] answers_on_spare`). Empty when `l` is no such link or no end
+/// relays to a node that answers over it. In the link's end order.
+pub(crate) fn spare_relays<'t>(
+    reg: &Registry,
+    t: &'t Topology,
+    first: Option<&str>,
+    l: &'t crate::schema::Link,
+) -> Vec<&'t str> {
+    let Some(first) = first else {
+        return Vec::new();
+    };
+    let straight = |id: &str| {
+        t.node(id).is_some_and(|n| n.role == Role::Node)
+            && t.link_between(id, first).is_some_and(|d| d.kind.compiles())
+    };
+    if !l.kind.compiles() || !l.ends.iter().all(|e| straight(&e.node)) {
+        return Vec::new();
+    }
+    let mcu = |id: &str| t.node(id).and_then(|n| reg.mcu(&n.mcu));
+    // An end relays over the link when its MCU relays as a node over its
+    // port there (a `[[relay_link]]` for it), and the node at the other end
+    // answers over the link (`[relay] answers_on_spare`).
+    l.ends
+        .iter()
+        .filter(|e| {
+            l.other(&e.node)
+                .and_then(|o| mcu(&o.node))
+                .is_some_and(|m| m.answers_on_spare())
+        })
+        .filter(|e| {
+            t.node(&e.node)
+                .and_then(|n| reg.mcu(&n.mcu))
+                .filter(|m| m.relays_as_node())
+                .and_then(|m| m.port(&e.port).map(|p| (m, p.index)))
+                .is_some_and(|(m, port)| m.relay_link_defs().iter().any(|d| d.port == port))
+        })
+        .map(|e| e.node.as_str())
+        .collect()
+}

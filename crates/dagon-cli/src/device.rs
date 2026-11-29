@@ -757,7 +757,14 @@ where
                 format!("not confirmed: {other:?}")
             }
         });
-        println!("{}: {line}", name(r.node));
+        match r.spare {
+            Some(via) => println!(
+                "{}: {line} (through {}: its own link did not answer)",
+                name(r.node),
+                name(via)
+            ),
+            None => println!("{}: {line}", name(r.node)),
+        }
     }
     if ok {
         Ok(())

@@ -12,7 +12,7 @@ mod reach;
 mod report;
 pub mod schema;
 
-pub use reach::{cut_with, reach_root, updatable_with, Cut, Skip, MAX_RELAYS};
+pub use reach::{cut_with, reach_root, spares_with, updatable_with, Cut, Skip, MAX_RELAYS};
 
 pub use check::{
     check_str_with, check_with, default_port, effective_tiers, pin_fault, rom_forced_unavailable,

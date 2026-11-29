@@ -625,10 +625,22 @@ impl<'a> Ctx<'a> {
                         [a, b].iter().all(|id| self.t.link_between(id, f).is_some())
                     }) =>
                 {
-                    Some(format!(
-                        "the nodes {} are each linked straight to the coordinator: updating reaches them over those links and does not use this one",
-                        pair(a, b)
-                    ))
+                    let relays = crate::behind::spare_relays(self.reg, self.t, first, l);
+                    Some(match relays.as_slice() {
+                        [] => format!(
+                            "the nodes {} are each linked straight to the coordinator: updating reaches them over those links and does not use this one",
+                            pair(a, b)
+                        ),
+                        [r] => format!(
+                            "the nodes {} are each linked straight to the coordinator: updating reaches them over those links, and '{}' through '{r}' over this one when its own link does not answer",
+                            pair(a, b),
+                            if *r == a { b } else { a }
+                        ),
+                        _ => format!(
+                            "the nodes {} are each linked straight to the coordinator: updating reaches them over those links, and either through the other over this one when its own link does not answer",
+                            pair(a, b)
+                        ),
+                    })
                 }
                 // The link from a relaying node to a node behind it.
                 (None, []) if via.get(a) == Some(&b) || via.get(b) == Some(&a) => None,

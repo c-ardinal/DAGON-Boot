@@ -416,6 +416,10 @@ pub struct RelayFirmware {
     /// The relaying firmware also answers requests that arrive over one of its links.
     #[serde(default)]
     pub relays_as_node: bool,
+    /// The firmware also answers requests that arrive over a link that closes a ring, besides
+    /// the link toward the coordinator.
+    #[serde(default)]
+    pub answers_on_spare: bool,
 }
 
 /// `[codec]` of an MCU definition ([`McuDef::codec`]): a budget per image the wire codec is
@@ -688,7 +692,10 @@ pub struct McuDef {
     /// (`scripts/relay_ram.py`). `relays_as_node` (`true` or `false`, `false` when absent): the
     /// relaying firmware also answers requests that arrive over one of its links, so a node of
     /// this MCU with `role: node` relays to the nodes linked behind it and updating reaches them
-    /// (topology check V-23 skips them otherwise).
+    /// (topology check V-23 skips them otherwise). `answers_on_spare` (`true` or `false`, `false`
+    /// when absent): the firmware also answers requests that arrive over a link that closes a
+    /// ring, besides its link toward the coordinator, so such a link is a spare way to a node of
+    /// this MCU (no built-in definition sets it).
     pub relay: Option<RelayFirmware>,
     /// The wire codec's budgets: `bootcore` (every boot core of the MCU) and `relay` (the relay
     /// firmware), each `{ flash_bytes, stack_bytes, ram_bytes }`: the codec's (`dagon_proto`)
@@ -805,6 +812,12 @@ impl McuDef {
     /// (`[relay] relays_as_node`).
     pub fn relays_as_node(&self) -> bool {
         !self.relay_links.is_empty() && self.relay.is_some_and(|r| r.relays_as_node)
+    }
+
+    /// A node of this MCU answers over a link that closes a ring as well as over its link toward
+    /// the coordinator (`[relay] answers_on_spare`).
+    pub fn answers_on_spare(&self) -> bool {
+        self.relay.is_some_and(|r| r.answers_on_spare)
     }
 
     /// `[[relay_link]]` as the one runtime type, in definition order: the one

@@ -340,6 +340,17 @@ impl<T: Transport, C: HostClock> Host<T, C> {
         Target::of_node_through(routes::links_of(topo), me, node)
     }
 
+    /// The spare way to topology node `node` of `topo` from
+    /// [`Host::local`] ([`Target::spare_of`]); `None` without one.
+    pub(crate) fn spare_of(
+        &self,
+        topo: &dagon_format::topology::TopologyView<'_>,
+        node: u8,
+    ) -> Option<Target> {
+        let me = self.local.as_ref().ok()?;
+        Target::spare_of(routes::links_of(topo), me, node)
+    }
+
     /// The target of topology node `node` of the canonical binary
     /// `topology`, from [`Host::local`]; sends nothing.
     pub fn target(&self, topology: &[u8], node: u8) -> Result<Target, T::Error> {

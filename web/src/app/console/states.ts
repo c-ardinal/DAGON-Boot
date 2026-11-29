@@ -54,5 +54,11 @@ export function cardChipOf(p: Progress, to: number | undefined): Chip | null {
     const said = writingTo(p, to);
     return said === null ? null : { chip: said, spoken: said, silent: false };
   }
-  return resultChip(p.stage, p.silence);
+  const r = resultChip(p.stage, p.silence);
+  if (!p.via) return r;
+  // A node written through a spare keeps saying so after the write, the
+  // one note a confirmed card shows: its own link needs looking at.
+  const via = NODE.viaSpare(p.via);
+  if (!r) return { chip: via, spoken: via, silent: false };
+  return { ...r, chip: `${r.chip}（${via}）`, spoken: `${r.spoken}、${via}` };
 }

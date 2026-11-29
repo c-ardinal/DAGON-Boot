@@ -568,6 +568,7 @@ mod tests {
         let mut host = Host::new(Recording(w.sim.clone(), sent.clone()), w.sim.clone());
         // The connected node's MCU relaying over no link.
         host.local = Ok(dagon_host::LocalNode {
+            answers_on_spare: Vec::new(),
             index: 0,
             links: Vec::new(),
             relays: Vec::new(),
@@ -749,6 +750,7 @@ mod tests {
             let sent = Rc::new(RefCell::new(Vec::new()));
             let mut host = Host::new(Recording(w.sim.clone(), sent.clone()), w.sim.clone());
             host.local = Ok(dagon_host::LocalNode {
+                answers_on_spare: Vec::new(),
                 index: 0,
                 links,
                 relays: Vec::new(),

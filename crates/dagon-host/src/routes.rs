@@ -120,6 +120,10 @@ pub struct LocalNode {
     /// The other nodes that relay as a node, by topology index, each with
     /// the relay table of its MCU: the nodes a target may be behind.
     pub relays: Vec<(u8, Vec<RelayLinkDef>)>,
+    /// The nodes, by topology index, whose MCU answers over a link that
+    /// closes a ring (`[relay] answers_on_spare`): the only nodes a spare
+    /// reaches ([`Target::spare_of`]).
+    pub answers_on_spare: Vec<u8>,
 }
 
 /// Why a request to a node has no target; nothing was sent. Nodes are
@@ -295,10 +299,16 @@ impl Target {
         let (direct, others): (Vec<TopoLink>, Vec<TopoLink>) = topology
             .into_iter()
             .partition(|l| l.end(local).is_some() && l.end(node).is_some());
-        if local == node || direct.is_empty() {
+        if local == node || direct.is_empty() || !me.answers_on_spare.contains(&node) {
             return None;
         }
-        Target::of_node_through(others, me, node).ok()
+        // Over a link at the connected node to a node that relays, and from
+        // there over the spare to `node`: `node` answers over the spare, and
+        // no node in between receives over one.
+        let way = others
+            .into_iter()
+            .filter(|l| l.end(local).is_some() || l.end(node).is_some());
+        Target::of_node_through(way, me, node).ok()
     }
 }
 
@@ -379,10 +389,17 @@ pub fn local_node(
             Some((at(&other.id)?, m.relay_link_defs()))
         })
         .collect();
+    let answers_on_spare = topo
+        .nodes
+        .iter()
+        .filter(|other| reg.mcu(&other.mcu).is_some_and(|m| m.answers_on_spare()))
+        .filter_map(|other| at(&other.id))
+        .collect();
     Ok(LocalNode {
         index,
         links: m.relay_link_defs(),
         relays,
+        answers_on_spare,
     })
 }
 

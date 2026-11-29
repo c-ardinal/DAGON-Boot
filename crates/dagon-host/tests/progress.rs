@@ -335,6 +335,7 @@ impl World {
     fn host(&self) -> Host<Usb, Usb> {
         let mut h = Host::new(self.usb.clone(), self.usb.clone());
         h.local = Ok(LocalNode {
+            answers_on_spare: Vec::new(),
             index: CONNECTED,
             links: self.links.clone(),
             relays: Vec::new(),

@@ -336,6 +336,7 @@ fn a_nodes_target_comes_from_the_connected_node_the_host_is_given() {
     // The hub's MCU relaying over no link at all.
     let mut no_entry = host(&s);
     no_entry.local = Ok(dagon_host::LocalNode {
+        answers_on_spare: Vec::new(),
         index: 0,
         links: Vec::new(),
         relays: Vec::new(),
@@ -364,6 +365,7 @@ fn a_route_error_sends_nothing() {
     };
     let cases = [
         Ok(dagon_host::LocalNode {
+            answers_on_spare: Vec::new(),
             index: 0,
             links: Vec::new(),
             relays: Vec::new(),

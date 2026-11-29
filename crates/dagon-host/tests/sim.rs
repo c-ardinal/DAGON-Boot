@@ -29,6 +29,8 @@ const SEED: [u8; 32] = [
 mod deep;
 #[path = "sim/hand_over.rs"]
 mod hand_over;
+#[path = "sim/lossy_uart.rs"]
+mod lossy_uart;
 #[path = "sim/ring.rs"]
 mod ring;
 #[path = "sim/serial_rom.rs"]

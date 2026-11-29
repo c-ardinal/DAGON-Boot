@@ -449,7 +449,8 @@ impl<T: Transport, C: HostClock> Host<T, C> {
     /// A request in the plain-response class (`timeout_ms` =
     /// [`REQUEST_MS`]), or a CONFIRM, of a command that is safe to repeat is
     /// sent again
-    /// when nothing answers or the node NACKs (RELAY E_TIMEOUT), up to
+    /// when nothing answers, the node NACKs (RELAY E_TIMEOUT) or the wire
+    /// version is refused, up to
     /// [`RETRY_BACKOFF_MS`]`.len()` times. A resend keeps the seq (outer and
     /// inner) and sets the RETRY flag; receivers keep the last seq and reply
     /// and answer a repeat with that reply instead of running it again, so
@@ -461,8 +462,7 @@ impl<T: Transport, C: HostClock> Host<T, C> {
         payload: &[u8],
         timeout_ms: u32,
     ) -> Result<Vec<u8>, T::Error> {
-        let resend = timeout_ms == REQUEST_MS || cmd == Cmd::Confirm;
-        let retries = if resend && repeatable(cmd) {
+        let retries = if repeatable(cmd) {
             RETRY_BACKOFF_MS.len()
         } else {
             0
@@ -572,9 +572,27 @@ impl<T: Transport, C: HostClock> Host<T, C> {
                 }
                 _ => self.exchange(seq, cmd, &frame, timeout_ms).await,
             };
-            let again = matches!(r, Err(Error::Timeout | Error::Relay(Status::Timeout)));
-            if !again || attempt >= retries {
-                return r.and_then(|p| ok_body(cmd, &p));
+            let r = r.and_then(|p| ok_body(cmd, &p));
+            // A refusal of the wire version is sent again too: a bit the
+            // link flipped in the version byte of the request (the node
+            // refuses it naming its own version) or of the answer reads the
+            // same as a peer of another version, which refuses each resend.
+            let again = matches!(
+                r,
+                Err(Error::Timeout | Error::Relay(Status::Timeout) | Error::WireVersion { .. })
+            );
+            // A refusal naming this side's own version: the request reached
+            // the node with its version byte changed and did not run, so
+            // even a command that is not safe to repeat goes again.
+            let not_run =
+                matches!(r, Err(Error::WireVersion { peer }) if peer == dagon_proto::PROTO_VERSION);
+            let limit = if not_run {
+                RETRY_BACKOFF_MS.len()
+            } else {
+                retries
+            };
+            if !again || attempt >= limit {
+                return r;
             }
             self.clock.sleep_ms(RETRY_BACKOFF_MS[attempt]).await;
             attempt += 1;

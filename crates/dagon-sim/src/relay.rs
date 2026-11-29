@@ -136,7 +136,14 @@ impl SimStream {
                 (resp, r.bus.now_ms - arrived)
             }
         };
-        (resp.and_then(|r| self.link.carry(&r)), 2 * d + took)
+        // The relay's UART reader keeps a whole, valid frame, or the start
+        // of one of another wire version (a refusal), as the firmware's
+        // does: a frame the link corrupted is dropped, and the request
+        // times out.
+        let back = resp
+            .and_then(|r| self.link.carry(&r))
+            .and_then(|f| dagon_proto::whole_or_refused(&f, usize::MAX).map(|n| f[..n].to_vec()));
+        (back, 2 * d + took)
     }
 }
 

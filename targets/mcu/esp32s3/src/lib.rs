@@ -45,6 +45,8 @@ pub mod link;
 pub mod node;
 #[cfg(all(target_arch = "xtensa", feature = "hal"))]
 pub mod sys;
+#[cfg(all(target_arch = "xtensa", feature = "usb-reattach"))]
+mod usb_reattach;
 
 // The constants this package's MCU definition states (`dagon-mcu.toml`):
 // `TRIAL_ATTEMPTS`, `TRIAL_WDT_MS` (an unconfirmed app is reset after this

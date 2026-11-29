@@ -10,7 +10,7 @@ publish = false
 mcu = "esp32s3"
 # Firmware clippy runs in CI (scripts/ci_crates.py --firmware-lint); the
 # target is .cargo/config.toml's, the toolchain rust-toolchain.toml's.
-lint = { features = ["", "conform", "masked-time", "erase-time"] }
+lint = { features = ["", "conform", "masked-time", "erase-time", "usb-reattach"] }
 
 # DAGON on the ESP32-S3 (kind V, behind the ESP-IDF 2nd stage with rollback):
 # flash and otadata slot store, watchdog and liveness, boot selection, link
@@ -49,6 +49,10 @@ masked-time = ["hal", "dagon-node/masked-time"]
 # erase_time): the longest erase unit, the longest RTC WDT feed gap and the
 # link's recovery, for the chip's built-in USB JTAG to read.
 erase-time = ["hal", "dagon-node/erase-time"]
+# The USB Serial/JTAG device drops and restores its pull-up while the host
+# does not reset the bus after a start (src/usb_reattach.rs), for the
+# hardware test of whether this chip needs it.
+usb-reattach = ["hal"]
 
 [dependencies]
 dagon-agent = { path = "../../../crates/dagon-agent" }

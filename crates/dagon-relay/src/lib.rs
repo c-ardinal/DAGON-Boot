@@ -10,6 +10,9 @@
 //!   carries the requests [`serve`] hands it through a [`Port`]. A port and
 //!   its worker each hold one frame of their link's largest payload, sized
 //!   at build time ([`fits_link`]); longer data is refused with E_ARG.
+//! - [`Spared`]: the uplink with a ring's spare link beside it, one
+//!   [`dagon_port::Link`] to [`serve`]: a reply leaves on the link its
+//!   request came on.
 //! - [`cmd`]: the argument rules of the relay commands (RELAY, I2C_RAW).
 //!
 //! The MCU package states the links its relay reaches nodes over, as its
@@ -25,11 +28,13 @@
 pub mod cmd;
 mod pc;
 mod port;
+mod spare;
 
 use dagon_port::RelayLinkDef;
 
 pub use pc::{cmds, serve, Recovery, Relay, MAX_RECOVERY};
 pub use port::{fits_link, run_link, LinkRoute, Port};
+pub use spare::{Side, Spared};
 
 /// The relay's settings. The defaults are the relay's own values; an MCU
 /// package or app changes only what its wiring needs.

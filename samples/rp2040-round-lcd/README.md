@@ -31,6 +31,11 @@ The app takes the display's bus and pins from the `Spare` the board
 package hands it (`Spare::display`), sets them up with `Display::pins`, and
 owns them in one task (`app/src/display.rs`) after the relay's guard tasks.
 The layout runs in host tests (`screen/src/home/tests.rs`).
+To see every screen without the board, run `cargo run --example preview --
+<dir>` in `screen/`: it draws each home screen state, the write's progress,
+zero to four peers and the boot extension's five screens into BMP images,
+with `sheet.bmp` holding all of them. Compare them with the panel when you
+check the screens by eye.
 
 `app/src/wiring.rs` is copied as `dagon gen` writes it for the `hub` node
 of the sample topology. After a change to the topology, run `dagon gen hub`

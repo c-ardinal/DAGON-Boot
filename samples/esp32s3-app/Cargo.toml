@@ -18,6 +18,9 @@ conform = ["dagon-mcu-esp32s3/conform"]
 no-confirm = []
 # ENTER_ROM method 2 through the M5PM1 power manager (unconfirmed values).
 pmic-download = ["dagon-board-m5stopwatch/pmic-download"]
+# The USB Serial/JTAG re-attach of the hardware test (samples/hardware-test
+# README, "USB re-attach of the ESP32-S3").
+usb-reattach = ["dagon-mcu-esp32s3/usb-reattach"]
 
 [lib]
 path = "src/lib.rs"

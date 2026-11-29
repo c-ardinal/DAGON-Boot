@@ -19,6 +19,7 @@
 pub use dagon_proto::payload::role;
 use dagon_relay::{
     run_link, serve, task, Config, LinkRoute, Liveness, OwnAgent, Port, Recovery, RelayClock,
+    Spared,
 };
 use embassy_executor::Spawner;
 use embassy_rp::interrupt::typelevel::Binding;
@@ -154,12 +155,31 @@ impl Uplink {
         Uplink::Uart(UP.init(uart))
     }
 
+    /// The spare link `uart` of a ring ([`Links::spare`]), kept in this
+    /// package's static. Call once: a second call panics (there is one
+    /// spare).
+    pub fn spare(uart: UartUp) -> &'static mut UartUp {
+        static SPARE: StaticCell<UartUp> = StaticCell::new();
+        SPARE.init(uart)
+    }
+
     /// The largest payload a request on it carries: what the node's agent
     /// tells the host in HELLO, so the host's chunks fit the link.
     const fn max_payload(&self) -> usize {
         match self {
             Uplink::Usb => max_payload::USB,
             Uplink::Uart(_) => max_payload::UART,
+        }
+    }
+
+    /// The largest payload a request carries on it, or on the spare
+    /// beside it: a reply fits whichever link it leaves on.
+    const fn max_payload_with(&self, spare: bool) -> usize {
+        let up = self.max_payload();
+        if spare && max_payload::UART < up {
+            max_payload::UART
+        } else {
+            up
         }
     }
 }
@@ -172,6 +192,13 @@ impl Uplink {
 pub struct Links {
     /// The link to the node nearer the PC.
     pub up: Uplink,
+    /// The spare link of a ring that reaches this node from the
+    /// coordinator's side too (made by [`Uplink::spare`]): requests arrive
+    /// on either link and each reply leaves on the link its request came
+    /// on (`dagon_relay::Spared`). The host sends on it only when this
+    /// node's MCU definition sets `[relay] answers_on_spare`. A port taken
+    /// for it is not a relay link of the board too.
+    pub spare: Option<&'static mut UartUp>,
     /// Port `i2c0`.
     pub i2c: Option<I2cLink<RpI2c<'static, I2C0>>>,
     /// Port `i2c1`.
@@ -220,6 +247,7 @@ impl Links {
     pub const fn none() -> Self {
         Links {
             up: Uplink::Usb,
+            spare: None,
             i2c: None,
             i2c1: None,
             uart: None,
@@ -422,7 +450,11 @@ pub fn start<B: BoardDef, const N: usize>(
         parts.watchdog,
         guard,
         task::PC,
-        node::config(setup.tag, setup.role, links.up.max_payload()),
+        node::config(
+            setup.tag,
+            setup.role,
+            links.up.max_payload_with(links.spare.is_some()),
+        ),
         setup.app,
     );
     let watch = RpWatch(guard);
@@ -480,6 +512,7 @@ pub fn start<B: BoardDef, const N: usize>(
     let up = Up {
         usb: parts.usb,
         link: links.up,
+        spare: links.spare,
         product: setup.name,
         serial,
     };
@@ -507,6 +540,7 @@ pub fn start<B: BoardDef, const N: usize>(
 struct Up {
     usb: Peri<'static, USB>,
     link: Uplink,
+    spare: Option<&'static mut UartUp>,
     product: &'static str,
     serial: &'static str,
 }
@@ -514,19 +548,24 @@ struct Up {
 /// Runs inside the high-priority executor and serves the PC on the
 /// uplink. USB: builds the device there (its types stay in that executor)
 /// and starts it first. One task for either uplink, so the relay's state
-/// is held once whichever the board wires.
+/// is held once whichever the board wires; a spare beside it is served by
+/// the same task.
 #[embassy_executor::task]
 async fn pc_task(up: Up, relay: RpRelay) -> ! {
-    match up.link {
-        Uplink::Usb => {
+    match (up.link, up.spare) {
+        (Uplink::Usb, spare) => {
             let (device, link) = crate::usb::new(up.usb, up.product, up.serial);
             // SAFETY: awaited directly inside this embassy task, whose
             // context comes from the interrupt executor running it.
             let spawner = unsafe { Spawner::for_current_executor() }.await;
             spawner.spawn(crate::usb::run(device).expect("task pool"));
-            serve(relay, link).await
+            match spare {
+                Some(spare) => serve(relay, Spared::new(link, spare)).await,
+                None => serve(relay, link).await,
+            }
         }
-        Uplink::Uart(link) => serve(relay, link).await,
+        (Uplink::Uart(link), Some(spare)) => serve(relay, Spared::new(link, spare)).await,
+        (Uplink::Uart(link), None) => serve(relay, link).await,
     }
 }
 

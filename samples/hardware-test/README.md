@@ -30,6 +30,9 @@ connected; a DAGON project for it (`topology.yaml` as
   (see Measurements); `test_measure.py` its tests without hardware.
 - `esp_stage0.py`: the ESP32-S3 stage0 run (see ESP32-S3 stage0 run);
   `test_esp_stage0.py` its tests without hardware.
+- `usb_seen.py`: whether a USB device comes back after each restart
+  without replugging (see USB re-attach of the ESP32-S3);
+  `test_usb_seen.py` its tests without hardware.
 - `test_hwt.py`: runs `hwt.py selftest` under unittest (CI runs it).
 
 ## Usage
@@ -284,6 +287,40 @@ tried by hand through the USB hub on a build from before the node
 re-attaches by itself (the first parent of merge 337eeaaf): a reset by the
 RUN pin, and the restart after `dagon rollback hub`; for each, whether the
 PC sees the hub again. (A REBOOT without an update has no CLI command.)
+
+## USB re-attach of the ESP32-S3
+
+The RP2040 drops and restores its USB pull-up when the PC does not reset
+the bus after a restart (behind some USB hubs the PC otherwise never sees
+it again). Whether the ESP32-S3's USB Serial/JTAG needs the same is
+checked here: its app has the same re-attach behind the feature
+`usb-reattach` (targets/mcu/esp32s3/src/usb_reattach.rs), off by default.
+
+1. Plug the watch's USB into a USB hub on the PC (the link to the hub
+   stays the UART). Turn off Windows' USB selective suspend.
+2. With the app built without the feature, run ten restarts and keep the
+   log:
+
+   ```sh
+   python samples/hardware-test/usb_seen.py --vid 303a --pid 1001 --rounds 10 \
+       --restart "<dagon> rollback watch --project <dir>" --out <log dir>
+   ```
+
+   `dagon rollback watch` switches the watch to its other app slot and
+   restarts it, so both slots must hold a version (after `batch`, for
+   example). Each round waits for the command to exit before the next one
+   starts (at most 120 s), and a round whose command fails counts as a
+   failed round, with the exit code in the JSON (`command`). Without
+   `--restart` each round waits for a restart by hand (the power button).
+3. Repeat with the watch plugged straight into the PC.
+4. If a round fails behind the hub (the port stays away), build the watch
+   with `--features usb-reattach` (samples/esp32s3-app forwards it), write
+   it, and repeat step 2.
+
+The result for each run is the summary line (`10 of 10 restarts came back,
+longest absence N s`) and the JSON in the log folder. All rounds passing
+without the feature: the ESP32-S3 does not need it. A failure without it
+and none with it: the feature becomes the default.
 
 ## One app slot
 

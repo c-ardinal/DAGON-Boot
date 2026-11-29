@@ -468,7 +468,8 @@ python samples/hardware-test/measure.py selftest
   `masked-time`. PASS when an erase was timed, the longest is at most the
   definition's `unit_max_ms` (the board's `[flash] erase_regions` over the
   MCU's, `boot/<id>/board.toml` and `mcu.toml`), the watchdog's confirmed
-  period less the longest feed gap (the clock lost added back) leaves a
+  period less the longest feed gap (recorded with the clock the erases
+  between the two feeds lost added back) leaves a
   margin, and a reply followed an erase. The record gives the margin, the
   recovery and `clock_continues`; for an `unit_max_ms` marked
   `unverified` it is the evidence for the value, which is stated as

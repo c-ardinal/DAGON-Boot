@@ -302,10 +302,6 @@ impl<S: SlotStore<Transition = Transition>, X: AppChain, V: SigVerifier> ServeHo
         embassy_time::Instant::now().as_millis()
     }
     fn idle(&mut self) {
-        // The loop waits again once a reply has left: the end of an
-        // `erase-time` build's recovery after an erase.
-        #[cfg(feature = "erase-time")]
-        dagon_node::erase_time::replied(embassy_time::Instant::now().as_millis());
         self.watch.idle(self.task);
     }
     fn busy(&mut self) {
@@ -328,12 +324,19 @@ pub async fn serve_agent<
     X: AppChain,
     V: SigVerifier,
 >(
-    mut link: L,
+    link: L,
     mut agent: Agent<S, X, V>,
     guard: &dyn Watch,
     task: usize,
 ) -> ! {
     let mut host = GuardHost { watch: guard, task };
+    // An `erase-time` build notes each reply sent whole: the end of the
+    // recovery after an erase.
+    #[cfg(not(feature = "erase-time"))]
+    let mut link = link;
+    #[cfg(feature = "erase-time")]
+    let mut link =
+        dagon_node::erase_time::Replies::new(link, || embassy_time::Instant::now().as_millis());
     loop {
         if serve(&mut link, &mut agent, &mut host).await == Exit::Reboot {
             guard.reboot();

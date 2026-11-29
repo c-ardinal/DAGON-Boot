@@ -12,11 +12,14 @@
 //!   guard and the link's deadlines read) fell behind the reference over
 //!   one erase: 0 where the clock keeps counting through it;
 //! - [`DAGON_FEED_GAP_MAX_MS`]: the longest time between two feeds of the
-//!   hardware watchdog, on the app's clock: the watchdog period less this
-//!   (less the clock lost) is the margin left;
+//!   hardware watchdog, on the app's clock with every erase's loss between
+//!   the two feeds added back: the watchdog period less this is the margin
+//!   left;
 //! - [`DAGON_RECOVER_MAX_MS`]: the longest time from the end of an erase
 //!   to the reply that followed it having left (the parent's retry
-//!   answered), on the app's clock.
+//!   answered), on the app's clock, rounded up to a whole millisecond (at
+//!   least 1 once a reply was recorded, 0 while none was): the replies go
+//!   through [`Replies`].
 //!
 //! Loads and stores only: the targets include ARMv6-M, and an erase may
 //! run with interrupts masked. The records are written by one task at a
@@ -24,6 +27,8 @@
 //! guard's critical section or by the serving task).
 
 use core::sync::atomic::{AtomicU32, Ordering};
+
+use dagon_port::{Link, LinkError, LinkKind, Reconnect};
 
 /// The longest single erase, microseconds on the reference clock.
 #[no_mangle]
@@ -35,11 +40,12 @@ pub static DAGON_ERASE_COUNT: AtomicU32 = AtomicU32::new(0);
 /// microseconds.
 #[no_mangle]
 pub static DAGON_ERASE_LOST_MAX_US: AtomicU32 = AtomicU32::new(0);
-/// The longest time between two hardware watchdog feeds, milliseconds.
+/// The longest time between two hardware watchdog feeds, milliseconds,
+/// the clock the erases between them lost included.
 #[no_mangle]
 pub static DAGON_FEED_GAP_MAX_MS: AtomicU32 = AtomicU32::new(0);
 /// The longest time from the end of an erase to the next reply sent,
-/// milliseconds.
+/// milliseconds, at least 1 once a reply was recorded.
 #[no_mangle]
 pub static DAGON_RECOVER_MAX_MS: AtomicU32 = AtomicU32::new(0);
 
@@ -47,6 +53,9 @@ pub static DAGON_RECOVER_MAX_MS: AtomicU32 = AtomicU32::new(0);
 const NONE: u32 = u32::MAX;
 static LAST_FEED_MS: AtomicU32 = AtomicU32::new(NONE);
 static ERASE_END_MS: AtomicU32 = AtomicU32::new(NONE);
+/// The clock the erases since the last feed lost, microseconds: an erase
+/// plan erases unit after unit without a feed between them.
+static LOST_SINCE_FEED_US: AtomicU32 = AtomicU32::new(0);
 
 /// A free-running counter that keeps counting while an erase stalls the
 /// CPU or masks interrupts (a cycle counter, a 64-bit hardware timer):
@@ -87,7 +96,10 @@ fn ms32(ms: u64) -> u32 {
 fn note_erase(us: u32, app_us: u64, end_ms: u64) {
     max(&DAGON_ERASE_MAX_US, us);
     let app = u32::try_from(app_us).unwrap_or(u32::MAX);
-    max(&DAGON_ERASE_LOST_MAX_US, us.saturating_sub(app));
+    let lost = us.saturating_sub(app);
+    max(&DAGON_ERASE_LOST_MAX_US, lost);
+    let since = LOST_SINCE_FEED_US.load(Ordering::Relaxed);
+    LOST_SINCE_FEED_US.store(since.saturating_add(lost), Ordering::Relaxed);
     let n = DAGON_ERASE_COUNT.load(Ordering::Relaxed);
     DAGON_ERASE_COUNT.store(n.saturating_add(1), Ordering::Relaxed);
     ERASE_END_MS.store(ms32(end_ms), Ordering::Relaxed);
@@ -98,19 +110,71 @@ pub fn fed(now_ms: u64) {
     let now = ms32(now_ms);
     let last = LAST_FEED_MS.load(Ordering::Relaxed);
     LAST_FEED_MS.store(now, Ordering::Relaxed);
+    let lost_ms = LOST_SINCE_FEED_US.load(Ordering::Relaxed).div_ceil(1_000);
+    LOST_SINCE_FEED_US.store(0, Ordering::Relaxed);
     if last != NONE {
-        max(&DAGON_FEED_GAP_MAX_MS, now.saturating_sub(last));
+        max(
+            &DAGON_FEED_GAP_MAX_MS,
+            now.saturating_sub(last).saturating_add(lost_ms),
+        );
     }
 }
 
-/// A reply left at `now_ms` on the app's clock (the MCU package calls it
-/// when its serving loop waits again): the first after an erase records
-/// the recovery.
+/// A reply left at `now_ms` on the app's clock (sent whole: [`Replies`],
+/// or the MCU package's own successful write): the first after an erase
+/// records the recovery, rounded up so a reply within the erase's last
+/// millisecond still reads as one.
 pub fn replied(now_ms: u64) {
     let end = ERASE_END_MS.load(Ordering::Relaxed);
     if end != NONE {
         ERASE_END_MS.store(NONE, Ordering::Relaxed);
-        max(&DAGON_RECOVER_MAX_MS, ms32(now_ms).saturating_sub(end));
+        max(
+            &DAGON_RECOVER_MAX_MS,
+            ms32(now_ms).saturating_sub(end).saturating_add(1),
+        );
+    }
+}
+
+/// A link whose replies sent whole are noted ([`replied`]) at `now_ms` on
+/// the app's clock: the serving loop's link in an `erase-time` build, so a
+/// write that failed (the host gone) records no recovery.
+pub struct Replies<L> {
+    link: L,
+    now_ms: fn() -> u64,
+}
+
+impl<L: Link> Replies<L> {
+    pub fn new(link: L, now_ms: fn() -> u64) -> Self {
+        Replies { link, now_ms }
+    }
+}
+
+impl<L: Link> Link for Replies<L> {
+    fn max_payload(&self) -> usize {
+        self.link.max_payload()
+    }
+    fn reconnect(&self) -> Reconnect {
+        self.link.reconnect()
+    }
+    fn kind(&self) -> LinkKind {
+        self.link.kind()
+    }
+    fn addr(&self) -> u8 {
+        self.link.addr()
+    }
+    async fn read_frame(&mut self) -> Result<&[u8], LinkError> {
+        self.link.read_frame().await
+    }
+    async fn write_frame(&mut self, frame: &[u8]) -> Result<(), LinkError> {
+        self.link.write_frame(frame).await?;
+        replied((self.now_ms)());
+        Ok(())
+    }
+    async fn no_reply(&mut self) -> Result<(), LinkError> {
+        self.link.no_reply().await
+    }
+    async fn flush(&mut self) -> Result<(), LinkError> {
+        self.link.flush().await
     }
 }
 
@@ -170,16 +234,26 @@ mod tests {
         assert_eq!(DAGON_ERASE_COUNT.load(Ordering::Relaxed), 3);
         assert_eq!(DAGON_ERASE_MAX_US.load(Ordering::Relaxed), 2_400_000);
         assert_eq!(DAGON_ERASE_LOST_MAX_US.load(Ordering::Relaxed), 400_000);
-        // Fed again after the erases: 10.000 s to 12.445 s on the app's clock.
+        // Fed again after the erases: 10.000 s to 12.445 s on the app's
+        // clock, which lost 0.4 s over them: 2.845 s on the reference.
         fed(app() / 1_000);
-        assert_eq!(DAGON_FEED_GAP_MAX_MS.load(Ordering::Relaxed), 2_445);
+        assert_eq!(DAGON_FEED_GAP_MAX_MS.load(Ordering::Relaxed), 2_845);
+        // Two erases between the same two feeds lose their sum.
+        erase(400_000, 100_000);
+        erase(400_000, 100_000);
         fed(app() / 1_000 + 100);
-        assert_eq!(DAGON_FEED_GAP_MAX_MS.load(Ordering::Relaxed), 2_445);
-        // The reply 30 ms after the last erase; one that follows no erase
-        // records nothing.
+        assert_eq!(DAGON_FEED_GAP_MAX_MS.load(Ordering::Relaxed), 2_845);
+        assert_eq!(DAGON_ERASE_LOST_MAX_US.load(Ordering::Relaxed), 400_000);
+        erase(1_600_000, 100_000);
+        erase(1_600_000, 100_000);
+        fed(app() / 1_000);
+        // 0.1 s on the app's clock since the last feed, 3.0 s lost.
+        assert_eq!(DAGON_FEED_GAP_MAX_MS.load(Ordering::Relaxed), 3_100);
+        // The reply 30 ms after the last erase, rounded up; one that
+        // follows no erase records nothing.
         replied(app() / 1_000 + 30);
         replied(app() / 1_000 + 9_000);
-        assert_eq!(DAGON_RECOVER_MAX_MS.load(Ordering::Relaxed), 30);
-        assert_eq!(blinked(), [2_400, 400, 2_445, 30]);
+        assert_eq!(DAGON_RECOVER_MAX_MS.load(Ordering::Relaxed), 31);
+        assert_eq!(blinked(), [2_400, 1_500, 3_100, 31]);
     }
 }

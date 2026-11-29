@@ -169,9 +169,12 @@ class Verdicts(unittest.TestCase):
         self.assertIn("no erase", measure.erase_verdict({**rec, "erase_count": 0, "erase_max_us": 0}, 400, False, 4000)["why"])
         self.assertIn("no reply", measure.erase_verdict({**rec, "recover_max_ms": 0}, 400, False, 4000)["why"])
         self.assertIn("unit_max_ms", measure.erase_verdict(rec, None, False, 4000)["why"])
-        # The F401's stall: the timer lost 1.2 s of a 2 s erase.
-        r = measure.erase_verdict({**rec, "erase_max_us": 2_000_000, "lost_max_us": 1_200_000}, 2400, False, 8000)
-        self.assertEqual((r["clock_continues"], r["feed_gap_max_ms"], r["verdict"]), (False, 1620, "PASS"))
+        # The F401's stall: the timer lost 1.2 s of a 2 s erase; the node's
+        # feed gap already holds it (0.42 s seen, 1.2 s lost).
+        r = measure.erase_verdict({**rec, "erase_max_us": 2_000_000, "lost_max_us": 1_200_000,
+                                   "feed_gap_max_ms": 1620}, 2400, False, 8000)
+        self.assertEqual((r["clock_continues"], r["feed_gap_max_ms"], r["watchdog_margin_ms"], r["verdict"]),
+                         (False, 1620, 6380, "PASS"))
         # Within the calibration's error.
         self.assertTrue(measure.erase_verdict({**rec, "lost_max_us": 3_990}, 400, False, 4000)["clock_continues"])
 
@@ -447,7 +450,7 @@ class Runs(unittest.TestCase):
         self.assertEqual(self.run_it(self.args(proj, probe="0483:374b"), name="erase-time", words=words, answer=""), 0)
         self.assertIn('default = ["dagon-mcu-stm32f401re/erase-time"]', self.flashes[0][1])
         r = measure.json.loads(next((self.root / "rec").glob("*/result.json")).read_text())
-        self.assertEqual((r["unit_max_ms"], r["feed_gap_max_ms"], r["watchdog_margin_ms"]), (4000, 2102, 5898))
+        self.assertEqual((r["unit_max_ms"], r["feed_gap_max_ms"], r["watchdog_margin_ms"]), (4000, 2100, 5900))
         self.assertEqual((r["clock_continues"], r["recover_max_ms"], r["verdict"]), (True, 12, "PASS"))
 
     def test_erase_time_without_a_probe_takes_four_values_and_the_board_s_part(self):
@@ -458,9 +461,10 @@ class Runs(unittest.TestCase):
         self.assertEqual(self.run_it(self.args(proj, drive="E:"), name="erase-time", answer="4 5"), 0)
         self.assertEqual(self.reads, [])
         r = measure.json.loads(next((self.root / "rec").glob("*/result.json")).read_text())
-        # 45 ms erases, 45 ms lost: the board's 400 ms part, not the MCU's 500.
+        # 45 ms erases, 45 ms lost: the board's 400 ms part, not the MCU's 500;
+        # the 45 ms feed gap as the node records it, the loss already in.
         self.assertEqual((r["erase_max_us"], r["unit_max_ms"], r["unit_max_unverified"]), (45_000, 400, False))
-        self.assertEqual((r["clock_continues"], r["feed_gap_max_ms"]), (False, 90))
+        self.assertEqual((r["clock_continues"], r["feed_gap_max_ms"]), (False, 45))
 
     def test_a_probe_without_its_chip_is_refused_before_any_write(self):
         proj = self.project({"kind": "uf2-drive"}, mcu="rp2040")

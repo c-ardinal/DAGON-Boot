@@ -459,15 +459,15 @@ def erase_verdict(rec, unit_max_ms, unverified, period_ms):
     `erase-time` build: PASS when an erase was timed, the longest is within
     the definition's worst case for one unit (`unit_max_ms`), and the
     watchdog is left a margin (its confirmed period less the longest gap
-    between two feeds, the clock lost over an erase added back). The link's
+    between two feeds, which the node records with the clock its erases
+    lost in between added back). The link's
     recovery is recorded, and whether the app's clock kept counting through
     the erase (the F401's timer continuation)."""
     us, count = rec["erase_max_us"], rec["erase_count"]
     lost_us, gap_ms, recover_ms = rec["lost_max_us"], rec["feed_gap_max_ms"], rec["recover_max_ms"]
     erase_ms = -(-us // 1000)
-    lost_ms = -(-lost_us // 1000)
     part, floor_us = CLOCK_LOSS_TOLERANCE
-    gap = gap_ms + lost_ms if gap_ms else None
+    gap = gap_ms or None
     margin = period_ms - gap if gap is not None and period_ms else None
     why = []
     if count == 0 or us == 0:

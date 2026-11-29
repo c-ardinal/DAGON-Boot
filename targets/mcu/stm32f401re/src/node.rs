@@ -244,7 +244,7 @@ pub fn start<B: BoardDef, const N: usize>(
     #[cfg(feature = "masked-time")]
     guard.time_masking(|| embassy_time::Instant::now().as_micros());
     #[cfg(feature = "erase-time")]
-    crate::flash::erase_clock::start();
+    crate::erase_clock::start();
     let (store, flash) = open_store(parts.flash, B::ERASE_REGIONS)?;
     let period = watchdog_period_ms(on_trial(&store));
     install_watchdog(parts.iwdg, guard, period, &store);
@@ -284,7 +284,7 @@ async fn feed(watch: &'static dyn Watch) -> ! {
 async fn serve(
     mut agent: AppAgent,
     flash: SharedFlash,
-    mut link: links::I2c,
+    link: links::I2c,
     watch: &'static dyn Watch,
     task: usize,
 ) -> ! {
@@ -296,6 +296,12 @@ async fn serve(
         session: conform::Session::new(),
         out: [0; conform::OUT_MAX],
     };
+    // An `erase-time` build notes each reply sent whole: the end of the
+    // recovery after an erase.
+    #[cfg(not(feature = "erase-time"))]
+    let mut link = link;
+    #[cfg(feature = "erase-time")]
+    let mut link = dagon_node::erase_time::Replies::new(link, || Instant::now().as_millis());
     loop {
         if dagon_serve(&mut link, &mut agent, &mut host).await == Exit::Reboot {
             host.watch.reboot();
@@ -318,10 +324,6 @@ impl ServeHost<Store, NodeChain, Ed25519Compact> for Host {
         Instant::now().as_millis()
     }
     fn idle(&mut self) {
-        // The loop waits again once a reply has left: the end of an
-        // `erase-time` build's recovery after an erase.
-        #[cfg(feature = "erase-time")]
-        dagon_node::erase_time::replied(self.now_ms());
         self.watch.idle(self.task);
     }
     fn busy(&mut self) {

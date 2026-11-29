@@ -238,32 +238,46 @@ impl Target {
             let (_, t) = me.relays.iter().find(|(i, _)| *i == at)?;
             Some(t.as_slice())
         };
-        // Each node reached, with the node before it on the way from `local`.
-        let mut before: Vec<(u8, u8)> = Vec::new();
-        let mut frontier = alloc::vec![local];
-        while !frontier.is_empty() && before.iter().all(|(n, _)| *n != node) {
-            let mut next = Vec::new();
-            for at in frontier.into_iter().filter(|at| table(*at).is_some()) {
-                for far in links.iter().filter_map(|l| l.other(at)).map(|e| e.node) {
-                    if far != local && before.iter().all(|(n, _)| *n != far) {
-                        before.push((far, at));
-                        next.push(far);
+        // The chain over the links each node relays over (`strict`), or over
+        // every link: a node found over a link its node before cannot relay
+        // over is no step of a route and hides a way that is, so only when
+        // no route is found does the search over every link name the step
+        // that is missing.
+        let chain = |strict: bool| {
+            // Each node reached, with the node before it on the way from `local`.
+            let mut before: Vec<(u8, u8)> = Vec::new();
+            let mut frontier = alloc::vec![local];
+            while !frontier.is_empty() && before.iter().all(|(n, _)| *n != node) {
+                let mut next = Vec::new();
+                for at in frontier {
+                    let Some(t) = table(at) else { continue };
+                    let over = links.iter().filter_map(|l| {
+                        let far = l.other(at)?.node;
+                        (!strict || hop(core::slice::from_ref(l), at, far, t).is_ok())
+                            .then_some(far)
+                    });
+                    for far in over {
+                        if far != local && before.iter().all(|(n, _)| *n != far) {
+                            before.push((far, at));
+                            next.push(far);
+                        }
                     }
                 }
+                frontier = next;
             }
-            frontier = next;
-        }
-        let mut hops = Vec::new();
-        let mut far = node;
-        while far != local {
-            let Some(&(_, near)) = before.iter().find(|(n, _)| *n == far) else {
-                return Err(RouteError::NoLink { local, node });
-            };
-            hops.push(hop(&links, near, far, table(near).expect("relays"))?);
-            far = near;
-        }
-        hops.reverse();
-        Target::through(&hops).ok_or(RouteError::NoLink { local, node })
+            let mut hops = Vec::new();
+            let mut far = node;
+            while far != local {
+                let Some(&(_, near)) = before.iter().find(|(n, _)| *n == far) else {
+                    return Err(RouteError::NoLink { local, node });
+                };
+                hops.push(hop(&links, near, far, table(near).expect("relays"))?);
+                far = near;
+            }
+            hops.reverse();
+            Target::through(&hops).ok_or(RouteError::NoLink { local, node })
+        };
+        chain(true).or_else(|_| chain(false))
     }
 
     /// The second way to topology node `node` from `me`, for when the link

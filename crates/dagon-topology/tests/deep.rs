@@ -10,7 +10,9 @@ fn registry(name: &str, relays: bool) -> Registry {
     let dir = std::env::temp_dir().join(format!("dagon-deep-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let toml = dir.join("dagon.toml");
-    let body = format!("format = 1\n[mcu_override.rp2040.relay]\nrelays_as_node = {relays}\n");
+    let body = format!(
+        "format = 1\n[mcu_override.rp2040.relay]\nrelays_as_node = {relays}\nanswers_on_spare = {relays}\n"
+    );
     std::fs::write(&toml, body).unwrap();
     let r = Registry::load(&[Source::Project(&toml)]).unwrap();
     std::fs::remove_dir_all(dir).unwrap();

@@ -243,7 +243,7 @@ export class Operate extends OperateLink {
   private stopAt(id: string, stage: Progress['stage'], reason?: string, silence?: Silence): void {
     const n = this.config!.nodes.find((x) => x.id === id)!;
     this.failed = id;
-    this.progress[id] = { stage, percent: this.progress[id]?.percent ?? 0, reason, silence };
+    this.progress[id] = { stage, percent: this.progress[id]?.percent ?? 0, reason, silence, via: this.progress[id]?.via };
     this.status = stage === 'previous' ? ANNOUNCE.previous(n.name) : stage === 'coreBack' ? ANNOUNCE.coreBack(n.name) : ANNOUNCE.stopped(n.name);
     this.go(this.state === 'reconnectNeeded' ? 'revertedOnReconnect' : 'nodeStuck');
     this.startWatching();

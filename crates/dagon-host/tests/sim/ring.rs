@@ -36,10 +36,31 @@ fn ring() -> dagon_topology::Topology {
     dagon_topology::parse_str(&yaml).unwrap()
 }
 
+/// The built-in definitions with the RP2040 answering over a link that
+/// closes a ring (`[relay] answers_on_spare`), which no built-in firmware
+/// does yet.
+fn reg() -> &'static dagon_topology::defs::Registry {
+    use dagon_topology::defs::{Registry, Source};
+    static REG: std::sync::OnceLock<Registry> = std::sync::OnceLock::new();
+    REG.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("dagon-host-ring-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let toml = dir.join("dagon.toml");
+        std::fs::write(
+            &toml,
+            "format = 1\n[mcu_override.rp2040.relay]\nanswers_on_spare = true\n",
+        )
+        .unwrap();
+        let reg = Registry::load(&[Source::Project(&toml)]).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        reg
+    })
+}
+
 /// The world of [`ring`], every node running 1.0.0, the host on the hub,
 /// the compiled topology and a release of 1.1.0 for all three.
 fn world() -> (Sim, Host<Sim, Sim>, Vec<u8>, Vec<u8>) {
-    let reg = dagon_topology::defs::Registry::builtin();
+    let reg = reg();
     let t = ring();
     let (mut relay, _) = dagon_sim::world::build(reg, &t, *key().pk, 5).unwrap();
     let targets = dagon_host::node_targets(reg, &t, "hub").unwrap();
@@ -75,7 +96,7 @@ fn index(id: &str) -> u8 {
 
 #[test]
 fn the_link_that_closes_the_ring_is_a_spare_way_through_the_node_that_relays_over_it() {
-    let reg = dagon_topology::defs::Registry::builtin();
+    let reg = reg();
     let t = ring();
     let spares = dagon_topology::spares_with(reg, &t);
     assert_eq!(spares.len(), 1);
@@ -89,6 +110,12 @@ fn the_link_that_closes_the_ring_is_a_spare_way_through_the_node_that_relays_ove
     assert_eq!(spare.hops().len(), 2);
     assert_eq!(Target::spare_of(links(), &me, index("a")), None);
     assert_eq!(Target::spare_of(links(), &me, index("hub")), None);
+}
+
+#[test]
+fn a_ring_link_is_no_spare_while_the_node_at_its_far_end_answers_only_toward_the_coordinator() {
+    let builtin = dagon_topology::defs::Registry::builtin();
+    assert!(dagon_topology::spares_with(builtin, &ring()).is_empty());
 }
 
 #[test]

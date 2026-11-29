@@ -521,3 +521,24 @@ fn a_projects_override_of_the_table_is_what_routes() {
     );
     assert_eq!(got[1], ("seg".to_string(), Ok(linked(entry, 0x42))));
 }
+
+#[test]
+fn a_node_found_first_over_a_link_its_node_before_cannot_relay_over_hides_no_other_way() {
+    // 0 links straight to 1, 2 and 3; 1 - 2 runs on a port node 2 has no
+    // entry for, 3 - 2 on one node 3 has. Node 2 is found from 1 first.
+    let links = vec![
+        link(end(0, STREAM.port, NONE), end(1, 0, NONE)),
+        link(end(0, BUS_A.port, NONE), end(3, 0, 0x33)),
+        link(end(1, BUS_B.port, NONE), end(2, 1, 0x21)),
+        link(end(3, BUS_A.port, NONE), end(2, 2, 0x22)),
+    ];
+    let me = LocalNode {
+        index: 0,
+        links: TABLE.to_vec(),
+        relays: vec![(1, vec![BUS_A]), (3, TABLE.to_vec())],
+    };
+    assert_eq!(
+        Target::of_node_through(links, &me, 2).unwrap().hops(),
+        [hop(BUS_A, 0x33), hop(BUS_A, 0x22)]
+    );
+}

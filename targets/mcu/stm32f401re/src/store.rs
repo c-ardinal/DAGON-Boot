@@ -30,10 +30,39 @@ const SECTORS: u32 = 8;
 #[cfg(any(feature = "hal", test))]
 const _: () = assert!(SECTORS <= u8::BITS);
 
+/// The sectors stage0 spans, as nWRP bits: the erase units of
+/// `[execution] erase_regions` numbered from the flash start (RM0368
+/// section 3.3, each erase unit one sector).
+#[cfg(any(feature = "hal", test))]
+const ROOT_SECTORS: u32 = {
+    let (at, len) = (crate::layout::STAGE0, crate::layout::STAGE0_SIZE);
+    let r = &crate::ERASE_REGIONS;
+    let (mut mask, mut sector, mut i) = (0u32, 0u32, 0);
+    while i < r.len() {
+        let mut unit = r[i].start;
+        while unit < r[i].start + r[i].len {
+            if unit < at + len && at < unit + r[i].unit {
+                mask |= 1 << sector;
+            }
+            unit += r[i].unit;
+            sector += 1;
+        }
+        i += 1;
+    }
+    assert!(mask != 0, "stage0 lies in no erase region");
+    assert!(
+        sector <= SECTORS,
+        "more erase units than the part's sectors"
+    );
+    mask
+};
+
 /// VERSION's isolation value from the option control register FLASH_OPTCR
 /// (RM0368 section 3.8.7): the readout protection level from its RDP byte
 /// (0xAA level 0, 0xCC level 2, any other level 1) and the sectors whose
-/// nWRP bit is clear (write protected, SPRMOD 0 on this part).
+/// nWRP bit is clear (write protected, SPRMOD 0 on this part). Write
+/// protection counts as root protection only when it covers every sector
+/// of stage0; `wrp_sectors` keeps the whole mask.
 #[cfg(any(feature = "hal", test))]
 pub fn isolation_of(optcr: u32) -> Isolation {
     use dagon_proto::payload::isolation::protection::{RDP1, RDP2, WRP};
@@ -48,7 +77,7 @@ pub fn isolation_of(optcr: u32) -> Isolation {
     let on = |k| match k {
         RDP1 => level == 1,
         RDP2 => level == 2,
-        WRP => wrp != 0,
+        WRP => u32::from(wrp) & ROOT_SECTORS == ROOT_SECTORS,
         _ => false,
     };
     Isolation::of(
@@ -85,9 +114,13 @@ mod tests {
         assert_eq!(set(&level1), [RDP1]);
         let level2 = isolation_of(0x0FFF_CCED);
         assert_eq!(set(&level2), [RDP2]);
-        // Sectors 0 and 1 write protected.
+        // Sectors 0 and 1 write protected: stage0 (sector 0) is covered.
         let wrp = isolation_of(0x0FFC_AAED);
         assert_eq!((set(&wrp), wrp.wrp_sectors), (vec![WRP], 0b11));
+        // Only sector 5 (an APP slot) protected: the root is still writable.
+        let app = isolation_of(0x0FDF_AAED);
+        assert_eq!((set(&app), app.wrp_sectors), (vec![], 0b10_0000));
+        assert_eq!(ROOT_SECTORS, 0b1);
         assert!(factory.boot_extensions && !factory.fuse_tripped);
     }
 }

@@ -203,10 +203,11 @@ fast_ppm = 0
 slow_ppm = 1_000_000
 
 # Link kinds the firmware implements (src/kinds.rs LINK_KINDS). Up: USB CDC,
-# and a UART from the node nearer the PC (src/relay.rs `Uplink::Uart`, a node
-# that relays as a node).
+# and a UART or an I2C bus (the node an I2C target on it) from the node
+# nearer the PC (src/relay.rs `Uplink::Uart`, `Uplink::I2c0`, `Uplink::I2c1`,
+# a node that relays as a node).
 [links]
-up = ["usb-cdc", "uart"]
+up = ["usb-cdc", "uart", "i2c"]
 down = ["i2c", "uart"]
 
 # How the boot core receives when the app does not answer: it waits the
@@ -293,9 +294,10 @@ max_payload = 1024
 # changes. Each link's port and worker are static whether a board wires the
 # link or not: the second I2C bus and the second PIO UART are 8_688 bytes
 # of it. A node on a UART uplink holds that link in a static of its board's
-# instead of the USB device's buffers (src/relay.rs `Uplink::Uart`).
-# relays_as_node: a node with role node serves its uplink UART with the
-# relay (src/relay.rs `Uplink::Uart`), so the nodes linked behind it are
+# instead of the USB device's buffers (src/relay.rs `Uplink::Uart`), and
+# one on an I2C uplink its mailbox (src/relay.rs `Uplink::I2c0`).
+# relays_as_node: a node with role node serves its uplink UART or I2C bus
+# with the relay (src/relay.rs `Uplink`), so the nodes linked behind it are
 # reached through it.
 [relay]
 ram_bytes = 29_184

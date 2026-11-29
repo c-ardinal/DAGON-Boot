@@ -3,8 +3,8 @@
 //! project's own, its overrides included).
 //!
 //! What the simulator models bounds it: the node the PC is connected to
-//! relays over the links updating runs over (I2C and UART; a node that
-//! relays as a node is on a UART link), to nodes whose definitions give
+//! relays over the links updating runs over (I2C and UART, a node that
+//! relays as a node on either), to nodes whose definitions give
 //! a kind S flash layout (`[layout]` with `stage0` and `app_log`) or the
 //! partitions of a vendor boot stage (`Layout::of_definition`). A topology
 //! outside that is refused by name, never simulated as something else.
@@ -124,12 +124,6 @@ impl Wiring<'_> {
             let seed = self.seed ^ (i as u64 + 1);
             let relays = t.links_at(&n.id).any(|(j, _)| self.used[j] && j != i);
             match l.kind {
-                LinkKind::I2c if relays => {
-                    return Err(format!(
-                    "the simulator puts a relaying node on a uart link: node {} is on an i2c link",
-                    n.id
-                ))
-                }
                 LinkKind::I2c => {
                     let mut node =
                         node_of(self.reg, n, false, max_payload::I2C, self.pubkey, seed)?;
@@ -141,6 +135,11 @@ impl Wiring<'_> {
                         && self.wired.is_none()
                         && near.drives_reset()
                         && node.rom_addr.is_some();
+                    if relays {
+                        let behind = self.relay(n, node, Some(i))?;
+                        relay.set_i2c_relay(&near.port, behind);
+                        continue;
+                    }
                     if wire {
                         self.wired = Some(n.id.clone());
                     }

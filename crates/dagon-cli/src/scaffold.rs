@@ -316,6 +316,12 @@ pub fn wiring_placeholders(
     let (ctl, sda, scl) = match t.reached_over(&n.id).filter(|l| l.kind == LinkKind::I2c) {
         Some(l) => {
             let at = format!("link {}", l.named());
+            if pairs.is_empty() {
+                return Err(format!(
+                    "{at}: the template of {} runs no I2C link from the node nearer the PC; a board package wires one",
+                    n.mcu
+                ));
+            }
             let p = l
                 .end(&n.id)
                 .and_then(|e| e.node_pins.as_ref())

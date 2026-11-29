@@ -131,6 +131,7 @@ impl SimStream {
                     rom_addr: r.rom_addr,
                     serves_peers: r.serves_peers,
                     ingress: max_payload::UART,
+                    held: false,
                 }
                 .request(&f);
                 (resp, r.bus.now_ms - arrived)
@@ -157,12 +158,16 @@ fn behind<'a>(
 ) -> Option<(&'a mut SimNode, Option<&'a mut Relaying>)> {
     let l = links.iter().find(|l| l.id == link)?;
     match l.kind {
-        LinkKind::I2c => bus
-            .i2c
-            .get_mut(&l.port)?
-            .iter_mut()
-            .find(|n| n.i2c_addr == Some(addr))
-            .map(|n| (n, None)),
+        LinkKind::I2c => {
+            let SimBus {
+                i2c, i2c_relays, ..
+            } = bus;
+            let n = i2c
+                .get_mut(&l.port)?
+                .iter_mut()
+                .find(|n| n.i2c_addr == Some(addr))?;
+            Some((n, i2c_relays.get_mut(&(l.port, addr)).map(|r| &mut **r)))
+        }
         LinkKind::Uart => bus
             .uart
             .get_mut(&l.port)
@@ -189,6 +194,9 @@ pub struct SimBus {
     pub down: std::collections::BTreeSet<(u8, u8)>,
     /// The links that close a ring at a node behind one of the UART ports.
     pub spares: Vec<Spare>,
+    /// What the relaying nodes on the I2C ports reach, by port and address
+    /// ([`SimRelay::set_i2c_relay`]).
+    pub i2c_relays: BTreeMap<(u8, u8), Box<Relaying>>,
 }
 
 /// A link that closes a ring at a node behind a UART port: RELAY through
@@ -220,6 +228,7 @@ impl SimBus {
             ops: 0,
             down: Default::default(),
             spares: Vec::new(),
+            i2c_relays: BTreeMap::new(),
         }
     }
 
@@ -228,6 +237,9 @@ impl SimBus {
         let now = self.now_ms;
         self.i2c.values_mut().flatten().for_each(|n| n.tick(now));
         self.uart.values_mut().for_each(|s| s.tick(now));
+        for r in self.i2c_relays.values_mut() {
+            r.bus.advance_ms(now.saturating_sub(r.bus.now_ms));
+        }
     }
 
     /// Port `port` as a `dagon-port` I2C bus and byte stream.
@@ -256,14 +268,60 @@ impl SimBus {
     pub fn i2c_write(&mut self, port: u8, addr: u8, data: &[u8]) -> Result<(), BusError> {
         self.ops += 1;
         let mut now = self.now_ms;
-        let r = match self.target(port, addr) {
-            Some(n) => n.i2c_write(addr, data, &mut now),
-            None => Err(BusError::Nack),
+        let r = if !data.is_empty() && self.i2c_relays.contains_key(&(port, addr)) {
+            self.relay_write(port, addr, data, &mut now)
+        } else {
+            match self.target(port, addr) {
+                Some(n) => n.i2c_write(addr, data, &mut now),
+                None => Err(BusError::Nack),
+            }
         };
         if now > self.now_ms {
             self.advance_ms(now - self.now_ms);
         }
         r
+    }
+
+    /// A request written to a relaying node on I2C port `port` at `addr`:
+    /// it answers what it answers the PC (its relay included), its reply
+    /// held in its mailbox; `now` moves on by the time it took.
+    fn relay_write(
+        &mut self,
+        port: u8,
+        addr: u8,
+        data: &[u8],
+        now: &mut u64,
+    ) -> Result<(), BusError> {
+        if self.down.contains(&(port, addr)) {
+            return Err(BusError::Nack);
+        }
+        let SimBus {
+            i2c, i2c_relays, ..
+        } = self;
+        let node = i2c
+            .get_mut(&port)
+            .and_then(|ns| ns.iter_mut().find(|n| n.i2c_present(addr)))
+            .ok_or(BusError::Nack)?;
+        node.tick(*now);
+        if !node.answers_at(*now) || node.in_rom() {
+            return node.i2c_write(addr, data, now);
+        }
+        let r = i2c_relays.get_mut(&(port, addr)).ok_or(BusError::Nack)?;
+        r.bus.advance_ms(now.saturating_sub(r.bus.now_ms));
+        node.hold(None);
+        let resp = Serving {
+            node: &mut *node,
+            bus: &mut r.bus,
+            links: &r.links,
+            rom_addr: r.rom_addr,
+            serves_peers: r.serves_peers,
+            ingress: max_payload::I2C,
+            held: true,
+        }
+        .request(data);
+        *now = (*now).max(r.bus.now_ms);
+        node.hold(resp);
+        Ok(())
     }
 
     pub fn i2c_read(&mut self, port: u8, addr: u8, buf: &mut [u8]) -> Result<(), BusError> {
@@ -622,6 +680,24 @@ impl SimRelay {
         self.bus.uart.insert(p, stream);
     }
 
+    /// Puts the relaying node `relay` (its node's `i2c_addr` set) on I2C
+    /// port `port`, with what its own ports reach: it answers there what it
+    /// answers the PC, for a requester whose frames are the mailbox's.
+    pub fn set_i2c_relay(&mut self, port: &str, relay: SimRelay) {
+        let addr = relay.node.i2c_addr.expect("a node on I2C has an address");
+        self.add_i2c(port, relay.node, false);
+        let p = self.port(port, LinkKind::I2c);
+        self.bus.i2c_relays.insert(
+            (p, addr),
+            Box::new(Relaying {
+                bus: relay.bus,
+                links: relay.links,
+                rom_addr: relay.rom_addr,
+                serves_peers: relay.serves_peers,
+            }),
+        );
+    }
+
     /// The node and link on UART port `port`.
     pub fn uart(&mut self, port: &str) -> Option<&mut SimStream> {
         let p = self.port(port, LinkKind::Uart);
@@ -684,6 +760,7 @@ impl SimRelay {
             rom_addr: self.rom_addr,
             serves_peers: self.serves_peers,
             ingress: max_payload::USB,
+            held: false,
         }
     }
 
@@ -711,9 +788,22 @@ struct Serving<'a> {
     rom_addr: Option<u8>,
     serves_peers: bool,
     ingress: usize,
+    /// The request came over an I2C mailbox: a REBOOT's reply is held
+    /// for the requester's read before the reset.
+    held: bool,
 }
 
 impl Serving<'_> {
+    /// The node's own agent answers `frame`.
+    fn own(&mut self, frame: &[u8]) -> Option<Vec<u8>> {
+        let now = self.bus.now_ms;
+        if self.held {
+            self.node.handle_held(frame, now)
+        } else {
+            self.node.handle_frame(frame, now)
+        }
+    }
+
     /// One request frame from whoever drives this node; returns the
     /// response frame (`None`: not a request, or the node's own agent is
     /// not answering).
@@ -733,7 +823,7 @@ impl Serving<'_> {
         }
         // Its boot core relays nothing: it answers every request itself.
         if self.node.in_boot_core() {
-            return self.node.handle_frame(frame, self.bus.now_ms);
+            return self.own(frame);
         }
         // As the relay on a node: RELAY, PEERS and UART_RAW always, SUBCTL and
         // I2C_RAW with a node on the recovery lines, CAPS about RELAY; the
@@ -744,7 +834,7 @@ impl Serving<'_> {
             .filter(|h| self.serves_peers || h.cmd != Cmd::Peers)
             .or((f.cmd == Cmd::Caps as u8).then_some(&SimRelay::CAPS));
         let Some(row) = row else {
-            return self.node.handle_frame(frame, self.bus.now_ms);
+            return self.own(frame);
         };
         // What the requester takes: the ingress of a tunnel, and the most
         // an answer may be.
@@ -754,9 +844,7 @@ impl Serving<'_> {
         // ceiling, before any of it runs.
         let (status, bytes) = match row.request(f.payload, ceiling) {
             Err(refused) => (refused, Vec::new()),
-            Ok(Req::Caps(c)) if c.cmd != Cmd::Relay as u8 => {
-                return self.node.handle_frame(frame, self.bus.now_ms)
-            }
+            Ok(Req::Caps(c)) if c.cmd != Cmd::Relay as u8 => return self.own(frame),
             Ok(Req::Caps(c)) => self.caps(c, room),
             // As the firmware's relay: RELAY against the link alone.
             Ok(Req::Relay(r)) => self.relay(&r, self.ingress, f.flags, f.seq),

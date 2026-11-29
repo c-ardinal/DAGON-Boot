@@ -121,7 +121,7 @@ def silence_of(text):
     `never reached`, `history unknown`)."""
     out = {}
     for line in text.splitlines():
-        m = re.match(r"^([\w-]+): no answer \([^)]*\); (.+)$", line.strip())
+        m = re.match(r"^([\w-]+): no answer \(.*\); (.+)$", line.strip())
         if m:
             out[m[1]] = m[2]
     return out
@@ -1771,7 +1771,7 @@ def fake_dagon(argv):
     if args[0] == "status":
         for k, n in nodes.items():
             if k in st.get("silent", []):
-                print(f"{k}: no answer (Timeout); lost")
+                print(f"{k}: no answer (Relay(Timeout)); lost")
                 continue
             slots = ", ".join(f"{s}:{n['slots'][s][0]} {n['slots'][s][1]}" for s in "AB")
             print(f"{'hub' if k == st['coordinator'] else k}: version {n['version']}, "
@@ -1909,6 +1909,7 @@ def selftest_operator():
                 "steps": [{"do": "unplug", "node": "watch"}]}])
         assert r.results[0]["result"] == "SKIPPED (no --operator)" and not asked, r.results
     assert silence_of("seg: no answer (Timeout); history unknown\nhub: version 1") == {"seg": "history unknown"}
+    assert silence_of("watch: no answer (Relay(Timeout)); lost") == {"watch": "lost"}
 
 
 def selftest_restore():

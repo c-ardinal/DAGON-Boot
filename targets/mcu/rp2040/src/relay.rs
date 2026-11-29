@@ -356,6 +356,9 @@ impl OwnAgent for RpAgent {
         self.0.request(frame, via)
     }
     fn replied(&mut self, frame: &[u8], ms: u32) {
+        // The relay calls this once the reply has left (`dagon_relay::pc`).
+        #[cfg(feature = "erase-time")]
+        dagon_node::erase_time::replied(embassy_time::Instant::now().as_millis());
         if let Some(status) = dagon_agent::reply_status(frame) {
             self.0.replied(status, ms)
         }

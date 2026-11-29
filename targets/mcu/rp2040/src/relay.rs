@@ -494,8 +494,8 @@ pub fn start<B: BoardDef, const N: usize>(
         high.spawn(pio_uart1_task(uart, watch).expect("task pool"));
     }
     spawner.spawn(feed(guard).expect("task pool"));
-    #[cfg(feature = "masked-time")]
-    crate::node::spawn_masked_readout::<B>(spawner);
+    #[cfg(any(feature = "masked-time", feature = "erase-time"))]
+    crate::node::spawn_readout::<B>(spawner);
     events
 }
 

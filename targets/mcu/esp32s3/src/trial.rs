@@ -105,6 +105,9 @@ impl<W: Watchdog, C: Clock> Watchdog for TrialWatchdog<W, C> {
         let now_ms = self.now_ms();
         if self.liveness.is_none_or(|l| !l.overdue(now_ms)) {
             self.wdt.feed();
+            // Not in this crate's tests: the records are global.
+            #[cfg(all(feature = "erase-time", not(test)))]
+            dagon_node::erase_time::fed(u64::from(now_ms));
         }
     }
 }

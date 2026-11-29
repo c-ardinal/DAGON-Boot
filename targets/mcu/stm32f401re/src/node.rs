@@ -243,6 +243,8 @@ pub fn start<B: BoardDef, const N: usize>(
     };
     #[cfg(feature = "masked-time")]
     guard.time_masking(|| embassy_time::Instant::now().as_micros());
+    #[cfg(feature = "erase-time")]
+    crate::flash::erase_clock::start();
     let (store, flash) = open_store(parts.flash, B::ERASE_REGIONS)?;
     let period = watchdog_period_ms(on_trial(&store));
     install_watchdog(parts.iwdg, guard, period, &store);
@@ -316,6 +318,10 @@ impl ServeHost<Store, NodeChain, Ed25519Compact> for Host {
         Instant::now().as_millis()
     }
     fn idle(&mut self) {
+        // The loop waits again once a reply has left: the end of an
+        // `erase-time` build's recovery after an erase.
+        #[cfg(feature = "erase-time")]
+        dagon_node::erase_time::replied(self.now_ms());
         self.watch.idle(self.task);
     }
     fn busy(&mut self) {

@@ -302,6 +302,10 @@ impl<S: SlotStore<Transition = Transition>, X: AppChain, V: SigVerifier> ServeHo
         embassy_time::Instant::now().as_millis()
     }
     fn idle(&mut self) {
+        // The loop waits again once a reply has left: the end of an
+        // `erase-time` build's recovery after an erase.
+        #[cfg(feature = "erase-time")]
+        dagon_node::erase_time::replied(embassy_time::Instant::now().as_millis());
         self.watch.idle(self.task);
     }
     fn busy(&mut self) {

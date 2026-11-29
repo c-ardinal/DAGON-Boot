@@ -371,6 +371,14 @@ python samples/hardware-test/measure.py decide-time ... --node hub --drive <UF2 
 python samples/hardware-test/measure.py masked-time --project <project> --dagon <dagon.exe> --node seg --key <secret key file> [--probe <sel>]
 python samples/hardware-test/measure.py masked-time ... --node hub --drive <UF2 drive>
 
+# what one flash erase costs: its time, the watchdog margin, the link's recovery
+python samples/hardware-test/measure.py erase-time --project <project> --dagon <dagon.exe> --node seg --key <secret key file> [--probe <sel>]
+python samples/hardware-test/measure.py erase-time ... --node hub --drive <UF2 drive>
+python samples/hardware-test/measure.py erase-time ... --node watch --probe <sel> --chip esp32s3 --port <COMn>
+
+# the execution model's budgets per MCU from the records of those runs
+python samples/hardware-test/measure.py budgets ~/dagon-measure
+
 # a run stopped before it put a Cargo.toml back
 python samples/hardware-test/measure.py restore --project <project>
 
@@ -435,6 +443,43 @@ python samples/hardware-test/measure.py selftest
   twice the worst, at least 10 us more. PASS when a section was timed and
   that value is at most 1000 us; the record gives the
   `[execution] masked_max_us` line for the MCU definition.
+
+- `erase-time`: the node's app with its MCU package's `erase-time` times
+  every flash erase operation (one erase unit) and keeps, for the
+  budgets of the execution model (lifecycle-events 11.3):
+  `DAGON_ERASE_MAX_US`, the longest erase, with `DAGON_ERASE_COUNT` the
+  operations timed; `DAGON_ERASE_LOST_MAX_US`, the most the app's
+  `embassy-time` clock fell behind over one erase (the F401 times on its
+  cycle counter, which counts through the flash stall, so this is the
+  timer's continuation; the RP2040 and ESP32-S3 time on the timer itself,
+  0); `DAGON_FEED_GAP_MAX_MS`, the longest time between two feeds of the
+  hardware watchdog; and `DAGON_RECOVER_MAX_MS`, the longest time from the
+  end of an erase to the reply after it having left (the parent's retry
+  answered). Once the node runs confirmed (`dagon status`), start writing
+  an image to it from another terminal (`dagon deploy` or the usual write)
+  and stop that write with Ctrl-C once it shows the node's transfer: the
+  erase is done by then, and a write that finishes restarts the node,
+  which loses the records. Then press Enter for the probe read. Without a
+  probe, an RP2040 app blinks four values on its diagnostic LED 30 s after
+  the last erase, each after a dark pause (6 s before the first, 2 s
+  before the others): the longest erase in ms, the clock lost in ms, the
+  longest feed gap and the recovery; the script asks for the groups of
+  each. An ESP32-S3 is read with `--probe` and `--chip esp32s3` as for
+  `masked-time`. PASS when an erase was timed, the longest is at most the
+  definition's `unit_max_ms` (the board's `[flash] erase_regions` over the
+  MCU's, `boot/<id>/board.toml` and `mcu.toml`), the watchdog's confirmed
+  period less the longest feed gap (the clock lost added back) leaves a
+  margin, and a reply followed an erase. The record gives the margin, the
+  recovery and `clock_continues`; for an `unit_max_ms` marked
+  `unverified` it is the evidence for the value, which is stated as
+  checked only with the part's datasheet.
+
+- `budgets`: reads every `result.json` under the folders given and prints
+  one row per MCU from the PASS runs of `masked-time` and `erase-time`:
+  the worst of each value over the nodes and runs, the `masked_max_us`
+  line, the watchdog margin left at the confirmed period, and the period
+  the board needs (twice the longest feed gap, and at least twice the
+  slowest erase unit, as the definition check requires).
 
 The feature is named in the package's `default` features for the one
 write; the file is put back byte for byte afterwards, also on a failure or

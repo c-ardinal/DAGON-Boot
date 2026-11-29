@@ -9,13 +9,20 @@
 //! - [`log_store`]: the slot store of an MCU whose boot stage keeps a
 //!   DAGON state log, inline or detached headers;
 //! - [`masked_time`] (feature `masked-time`): the longest time DAGON's own
-//!   code masks interrupts, for an app built to measure it.
+//!   code masks interrupts, for an app built to measure it;
+//! - [`erase_time`] (feature `erase-time`): what one flash erase costs
+//!   (its time, the watchdog margin, the link's recovery), for an app
+//!   built to measure it;
+//! - [`readout`]: how a measuring build blinks its values.
 #![no_std]
 
+#[cfg(any(test, feature = "erase-time"))]
+pub mod erase_time;
 pub mod guard;
 pub mod handed;
 pub mod hooks;
 pub mod log_store;
 #[cfg(any(test, feature = "masked-time"))]
 pub mod masked_time;
+pub mod readout;
 pub mod serve;

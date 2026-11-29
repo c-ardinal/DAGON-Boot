@@ -252,6 +252,9 @@ impl<D: Dog, const N: usize> Guard<D, N> {
             if allowed && s.live.alive(now) {
                 if let Some(d) = s.dog.as_mut() {
                     d.feed();
+                    // Not in this crate's tests: the records are global.
+                    #[cfg(all(feature = "erase-time", not(test)))]
+                    crate::erase_time::fed(now);
                 }
             }
         });

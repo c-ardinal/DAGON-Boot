@@ -12,6 +12,8 @@ normal build back. See README.md, "Measurements".
     python measure.py decide-time   (the same arguments as listen-time)
     python measure.py masked-time   --project <project> --dagon <exe> --node <id> --key <file>
                                     [--probe <sel>] [--chip <chip>] [--drive <dir>] [--out <dir>]
+    python measure.py erase-time    (the same arguments as masked-time)
+    python measure.py budgets       <record folder>...
     python measure.py restore       --project <project>
     python measure.py selftest
 
@@ -85,6 +87,17 @@ MEASUREMENTS = {
         # The boot to the app: stage0's check and the boot decision.
         "wait_s": 65,
     },
+    # The app times every flash erase, the watchdog's feeds and the reply
+    # after an erase while it runs; the user starts a write to the node in
+    # between (read only).
+    "erase-time": {
+        "package": "app",
+        "feature": "dagon-mcu-{mcu}/erase-time",
+        "part": None,
+        "symbols": ["DAGON_ERASE_MAX_US", "DAGON_ERASE_COUNT", "DAGON_ERASE_LOST_MAX_US",
+                    "DAGON_FEED_GAP_MAX_MS", "DAGON_RECOVER_MAX_MS"],
+        "wait_s": 65,
+    },
 }
 # The margin the listen window may add beyond itself.
 LISTEN_MARGIN_MS = 10
@@ -100,6 +113,16 @@ MASKED_READOUT_AFTER_S = 180
 # it, and its clock counts whole microseconds. The definition takes twice
 # the worst, and at least MASKED_MIN_MARGIN_US more.
 MASKED_MIN_MARGIN_US = 10
+
+
+# Seconds without a new erase after which a node with no probe blinks the
+# erase records (dagon-mcu-rp2040 node::ERASE_QUIET_S).
+ERASE_QUIET_S = 30
+# How far the app's clock may fall behind the reference over one erase and
+# still count as continuous: the reference's rate is calibrated against
+# that clock over 10 ms (the F401's cycle counter), so a part in a hundred
+# plus 1 ms is the calibration's error, not a lost timer period.
+CLOCK_LOSS_TOLERANCE = (1 / 100, 1_000)
 
 
 def masked_definition(us):
@@ -410,6 +433,75 @@ def masked_verdict(us, count):
     }
 
 
+def erase_limits(project, node, d):
+    """(the longest `unit_max_ms` of the node's erase regions, whether it
+    is marked unverified, the confirmed watchdog period ms): the board's
+    `[flash] erase_regions` (boot/<node>/board.toml, as dagon gen wrote
+    it) over the MCU definition's `[execution] erase_regions`."""
+    board = Path(project) / "boot" / node / "board.toml"
+    regions = None
+    if board.is_file():
+        regions = tomllib.loads(board.read_text(encoding="utf-8")).get("flash", {}).get("erase_regions")
+    if regions is None:
+        regions = d.get("execution", {}).get("erase_regions", [])
+    worst, unverified = None, False
+    for r in regions:
+        v = r.get("unit_max_ms")
+        if isinstance(v, dict):
+            v, unverified = v.get("unverified"), unverified or "unverified" in v
+        if isinstance(v, int) and (worst is None or v > worst):
+            worst = v
+    return worst, unverified, d.get("watchdog", {}).get("confirmed_ms")
+
+
+def erase_verdict(rec, unit_max_ms, unverified, period_ms):
+    """What one erase costs (lifecycle-events 11.3) from the records of an
+    `erase-time` build: PASS when an erase was timed, the longest is within
+    the definition's worst case for one unit (`unit_max_ms`), and the
+    watchdog is left a margin (its confirmed period less the longest gap
+    between two feeds, the clock lost over an erase added back). The link's
+    recovery is recorded, and whether the app's clock kept counting through
+    the erase (the F401's timer continuation)."""
+    us, count = rec["erase_max_us"], rec["erase_count"]
+    lost_us, gap_ms, recover_ms = rec["lost_max_us"], rec["feed_gap_max_ms"], rec["recover_max_ms"]
+    erase_ms = -(-us // 1000)
+    lost_ms = -(-lost_us // 1000)
+    part, floor_us = CLOCK_LOSS_TOLERANCE
+    gap = gap_ms + lost_ms if gap_ms else None
+    margin = period_ms - gap if gap is not None and period_ms else None
+    why = []
+    if count == 0 or us == 0:
+        why.append("no erase was timed (no write reached the erase?)")
+    if unit_max_ms is None:
+        why.append("the definition states no unit_max_ms")
+    elif erase_ms > unit_max_ms:
+        why.append(f"an erase took {erase_ms} ms, over the definition's {unit_max_ms} ms")
+    if gap is None:
+        why.append("the watchdog was not fed twice (on trial, or never confirmed?)")
+    elif margin is None or margin <= 0:
+        why.append(f"the longest feed gap, {gap} ms, leaves no margin in the {period_ms} ms period")
+    if recover_ms == 0 and count:
+        why.append("no reply followed an erase")
+    ok = not why
+    return {
+        "erase_max_us": us,
+        "erase_count": count,
+        "unit_max_ms": unit_max_ms,
+        "unit_max_unverified": unverified,
+        # An unverified worst case the board stayed within can be stated as
+        # checked only with the part's datasheet; the record is the evidence.
+        "erase_within_definition": unit_max_ms is not None and erase_ms <= unit_max_ms,
+        "clock_lost_max_us": lost_us,
+        "clock_continues": lost_us <= max(us * part, floor_us),
+        "feed_gap_max_ms": gap,
+        "watchdog_ms": period_ms,
+        "watchdog_margin_ms": margin,
+        "recover_max_ms": recover_ms,
+        "verdict": "PASS" if ok else "FAIL",
+        "why": "; ".join(why) or None,
+    }
+
+
 def decide_verdict(us):
     """The boot decision's time; it has no limit of its own (the boot
     core feeds its watchdog through the check), so only a taken decision
@@ -421,6 +513,50 @@ def decide_verdict(us):
         "verdict": "PASS" if ok else "FAIL",
         "why": None if ok else "the decision was never taken (0)",
     }
+
+
+def budgets(results):
+    """The execution model's budgets (lifecycle-events 11.3) per MCU from
+    the `result.json` records of `masked-time` and `erase-time` runs: the
+    worst of each value over the runs, and what the MCU definition takes
+    from them. A value no PASS run measured is None."""
+    out = {}
+    for r in results:
+        if r.get("verdict") != "PASS" or r.get("measurement") not in ("masked-time", "erase-time"):
+            continue
+        b = out.setdefault(r["mcu"], {"nodes": set(), "runs": 0})
+        b["nodes"].add(r["node"])
+        b["runs"] += 1
+        worst = lambda k, v: b.__setitem__(k, v if b.get(k) is None else max(b[k], v))
+        if r["measurement"] == "masked-time":
+            worst("masked_max_us", r["masked_max_us"])
+        else:
+            for k in ("erase_max_us", "clock_lost_max_us", "feed_gap_max_ms", "recover_max_ms"):
+                worst(k, r[k])
+            worst("unit_max_ms", r["unit_max_ms"])
+            b["watchdog_ms"] = r["watchdog_ms"]
+            b["clock_continues"] = b.get("clock_continues", True) and r["clock_continues"]
+    for b in out.values():
+        b["nodes"] = sorted(b["nodes"])
+        us = b.get("masked_max_us")
+        b["masked_line"] = None if us is None else f"masked_max_us = {masked_definition(us)}"
+        gap, period = b.get("feed_gap_max_ms"), b.get("watchdog_ms")
+        b["watchdog_margin_ms"] = None if gap is None or not period else period - gap
+        # The period covers the slowest erase twice (the definition check);
+        # the measured gap with the same factor is what the board needs.
+        b["watchdog_needs_ms"] = None if gap is None else max(2 * gap, 2 * (b.get("unit_max_ms") or 0))
+    return out
+
+
+def budget_table(out):
+    """`budgets` as a Markdown table, one row per MCU."""
+    cols = ["mcu", "nodes", "runs", "masked_line", "erase_max_us", "unit_max_ms", "clock_continues",
+            "feed_gap_max_ms", "watchdog_ms", "watchdog_margin_ms", "watchdog_needs_ms", "recover_max_ms"]
+    rows = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
+    for mcu, b in sorted(out.items()):
+        cell = lambda c: mcu if c == "mcu" else ", ".join(b[c]) if c == "nodes" else str(b.get(c, "-"))
+        rows.append("| " + " | ".join(cell(c) for c in cols) + " |")
+    return "\n".join(rows)
 
 
 # ---- runs --------------------------------------------------------------
@@ -527,6 +663,30 @@ def measure(a, name, flash=run_flash, read=probe_read, wait=time.sleep, ask=inpu
                 count = 1 if us > 0 else 0
                 log({"groups_us": us})
             result.update(masked_verdict(us, count))
+        elif name == "erase-time":
+            print("Wait until the node runs confirmed (`dagon status`), then, in another terminal, "
+                  "start writing an image to it (e.g. `dagon deploy`) and stop that write with Ctrl-C "
+                  "once it shows the node's transfer: the erase is done by then, and a write that "
+                  "finishes restarts the node and loses the records.")
+            keys = ["erase_max_us", "erase_count", "lost_max_us", "feed_gap_max_ms", "recover_max_ms"]
+            if chip:
+                ask("then press Enter: ")
+                rec = {}
+                for k, sym in zip(keys, m["symbols"]):
+                    (rec[k],), cmd = read(chip, a.probe, syms[sym])
+                log({"command": cmd, **rec})
+            else:
+                print(f"{ERASE_QUIET_S} s after the last erase, the board's diagnostic light (the display "
+                      "backlight on the Waveshare RP2040-Touch-LCD-1.28) blinks four values, each after a "
+                      "dark pause (6 s before the first): the longest erase ms, the clock lost ms, the "
+                      "longest feed gap ms and the recovery ms. Count the blinks of each digit group "
+                      "(ten blinks for a 0).")
+                vals = [groups_value(ask(f"{what} groups: ")) for what in
+                        ("erase", "clock lost", "feed gap", "recovery")]
+                rec = dict(zip(keys, [vals[0] * 1000, 1 if vals[0] else 0, vals[1] * 1000, vals[2], vals[3]]))
+                log({"groups": vals})
+            unit_max, unverified, period = erase_limits(a.project, a.node, d)
+            result.update(erase_verdict(rec, unit_max, unverified, period))
         else:
             (symbol,) = m["symbols"]
             if chip:
@@ -581,6 +741,8 @@ def main(argv=None):
         s.add_argument("--drive", help="UF2 drive the node is written through (a UF2 writer)")
         s.add_argument("--port", help="serial port the node is written through (an espflash writer)")
         s.add_argument("--out", help="record folder (default ~/dagon-measure)")
+    g = sub.add_parser("budgets")
+    g.add_argument("records", nargs="+", help="record folders (each holding result.json, or a folder of them)")
     r = sub.add_parser("restore")
     r.add_argument("--project", required=True)
     sub.add_parser("selftest")
@@ -588,6 +750,11 @@ def main(argv=None):
     if a.cmd == "restore":
         for f in restore(a.project):
             print(f"put back {f}")
+        return 0
+    if a.cmd == "budgets":
+        results = [json.loads(f.read_text(encoding="utf-8"))
+                   for d in a.records for f in sorted(Path(d).rglob("result.json"))]
+        print(budget_table(budgets(results)))
         return 0
     if a.cmd == "selftest":
         import unittest

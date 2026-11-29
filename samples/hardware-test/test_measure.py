@@ -159,6 +159,36 @@ class Verdicts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 measure.groups_us(bad)
 
+    def test_erase(self):
+        rec = dict(erase_max_us=399_001, erase_count=1024, lost_max_us=0, feed_gap_max_ms=420, recover_max_ms=3)
+        r = measure.erase_verdict(rec, 400, True, 4000)
+        self.assertEqual((r["verdict"], r["watchdog_margin_ms"], r["clock_continues"]), ("PASS", 3580, True))
+        self.assertEqual(measure.erase_verdict({**rec, "erase_max_us": 400_001}, 400, False, 4000)["verdict"], "FAIL")
+        self.assertIn("no margin", measure.erase_verdict({**rec, "feed_gap_max_ms": 4000}, 400, False, 4000)["why"])
+        self.assertIn("not fed twice", measure.erase_verdict({**rec, "feed_gap_max_ms": 0}, 400, False, 4000)["why"])
+        self.assertIn("no erase", measure.erase_verdict({**rec, "erase_count": 0, "erase_max_us": 0}, 400, False, 4000)["why"])
+        self.assertIn("no reply", measure.erase_verdict({**rec, "recover_max_ms": 0}, 400, False, 4000)["why"])
+        self.assertIn("unit_max_ms", measure.erase_verdict(rec, None, False, 4000)["why"])
+        # The F401's stall: the timer lost 1.2 s of a 2 s erase.
+        r = measure.erase_verdict({**rec, "erase_max_us": 2_000_000, "lost_max_us": 1_200_000}, 2400, False, 8000)
+        self.assertEqual((r["clock_continues"], r["feed_gap_max_ms"], r["verdict"]), (False, 1620, "PASS"))
+        # Within the calibration's error.
+        self.assertTrue(measure.erase_verdict({**rec, "lost_max_us": 3_990}, 400, False, 4000)["clock_continues"])
+
+    def test_budgets_take_the_worst_of_the_passing_runs(self):
+        e = dict(measurement="erase-time", mcu="rp2040", verdict="PASS", erase_max_us=45_000,
+                 clock_lost_max_us=0, feed_gap_max_ms=60, recover_max_ms=4, unit_max_ms=400,
+                 watchdog_ms=8000, clock_continues=True)
+        runs = [dict(e, node="hub"), dict(e, node="hub2", erase_max_us=51_000, feed_gap_max_ms=70),
+                dict(e, node="hub", feed_gap_max_ms=9_999, verdict="FAIL"),
+                dict(measurement="masked-time", mcu="rp2040", node="hub", verdict="PASS", masked_max_us=38)]
+        b = measure.budgets(runs)["rp2040"]
+        self.assertEqual((b["nodes"], b["runs"], b["erase_max_us"], b["feed_gap_max_ms"]),
+                         (["hub", "hub2"], 3, 51_000, 70))
+        self.assertEqual((b["masked_line"], b["watchdog_margin_ms"], b["watchdog_needs_ms"]),
+                         ("masked_max_us = 76", 7930, 800))
+        self.assertIn("| rp2040 | hub, hub2 | 3 | masked_max_us = 76 |", measure.budget_table({"rp2040": b}))
+
     def test_masked(self):
         r = measure.masked_verdict(38, 12_000)
         self.assertEqual((r["verdict"], r["definition"]), ("PASS", "masked_max_us = 76"))
@@ -227,20 +257,21 @@ class StillTheFirmwares(unittest.TestCase):
         src = (REPO / "crates/dagon-topology/src/defs/boot_folder.rs").read_text(encoding="utf-8")
         self.assertIn("without_own_default(&without_own_version(&manifest", src)
 
-    def test_the_app_packages_have_the_masking_build(self):
-        m = measure.MEASUREMENTS["masked-time"]
-        with_it = []
-        for d in sorted((REPO / "targets/mcu").glob("*/Cargo.toml")):
-            cargo = tomllib.loads(d.read_text(encoding="utf-8"))
-            mcu = cargo["package"].get("metadata", {}).get("dagon", {}).get("mcu")
-            if mcu is None or "masked-time" not in cargo.get("features", {}):
-                continue
-            with_it.append(mcu)
-            lib, feature = measure.feature_of(m, mcu).split("/")
-            self.assertEqual(cargo["package"]["name"], lib)
-            # Kept compiling by the firmware lint.
-            self.assertIn(feature, cargo["package"]["metadata"]["dagon"]["lint"]["features"], mcu)
-        self.assertEqual(with_it, ["esp32s3", "rp2040", "stm32f401re"])
+    def test_the_app_packages_have_the_measuring_builds(self):
+        for name in ("masked-time", "erase-time"):
+            m = measure.MEASUREMENTS[name]
+            with_it = []
+            for d in sorted((REPO / "targets/mcu").glob("*/Cargo.toml")):
+                cargo = tomllib.loads(d.read_text(encoding="utf-8"))
+                mcu = cargo["package"].get("metadata", {}).get("dagon", {}).get("mcu")
+                if mcu is None or name not in cargo.get("features", {}):
+                    continue
+                with_it.append(mcu)
+                lib, feature = measure.feature_of(m, mcu).split("/")
+                self.assertEqual(cargo["package"]["name"], lib)
+                # Kept compiling by the firmware lint.
+                self.assertIn(feature, cargo["package"]["metadata"]["dagon"]["lint"]["features"], mcu)
+            self.assertEqual(with_it, ["esp32s3", "rp2040", "stm32f401re"], name)
 
     def test_symbols_are_kept_by_name(self):
         sources = "".join(
@@ -395,8 +426,41 @@ class Runs(unittest.TestCase):
         self.assertIn('"masked_max_us = 76"', next((self.root / "rec").glob("*/result.json")).read_text())
 
     def test_the_readout_delay_is_the_firmware_s(self):
-        src = (REPO / "targets/mcu/node/src/masked_time.rs").read_text(encoding="utf-8")
+        src = (REPO / "targets/mcu/node/src/readout.rs").read_text(encoding="utf-8")
         self.assertIn(f"pub const READOUT_AFTER_S: u64 = {measure.MASKED_READOUT_AFTER_S};", src)
+        rp = (REPO / "targets/mcu/rp2040/src/node.rs").read_text(encoding="utf-8")
+        self.assertIn(f"const ERASE_QUIET_S: u64 = {measure.ERASE_QUIET_S};", rp)
+
+    def erase_app(self, proj, regions):
+        self.app(proj)
+        mcu = proj / "boot/n/mcu.toml"
+        mcu.write_text(mcu.read_text() + "[watchdog]\nconfirmed_ms = 8000\n[execution]\nerase_regions = [" + regions + "]\n")
+        rel = proj / "app/target/thumb/release"
+        (rel / "app").write_bytes(elf32({f"DAGON_{s}": 0x20000040 + 4 * i for i, s in enumerate(
+            ["ERASE_MAX_US", "ERASE_COUNT", "ERASE_LOST_MAX_US", "FEED_GAP_MAX_MS", "RECOVER_MAX_MS"])}))
+
+    def test_erase_time_reads_its_five_records_by_probe(self):
+        proj = self.project({"kind": "probe-rs", "chip": "STM32F401RETx"})
+        self.erase_app(proj, "{ unit = 0x20000, unit_max_ms = 4000 }, { unit = 0x4000, unit_max_ms = 800 }")
+        self.cargo = self.app_cargo
+        words = {0x20000040: 1_980_000, 0x20000044: 6, 0x20000048: 1_200, 0x2000004C: 2_100, 0x20000050: 12}
+        self.assertEqual(self.run_it(self.args(proj, probe="0483:374b"), name="erase-time", words=words, answer=""), 0)
+        self.assertIn('default = ["dagon-mcu-stm32f401re/erase-time"]', self.flashes[0][1])
+        r = measure.json.loads(next((self.root / "rec").glob("*/result.json")).read_text())
+        self.assertEqual((r["unit_max_ms"], r["feed_gap_max_ms"], r["watchdog_margin_ms"]), (4000, 2102, 5898))
+        self.assertEqual((r["clock_continues"], r["recover_max_ms"], r["verdict"]), (True, 12, "PASS"))
+
+    def test_erase_time_without_a_probe_takes_four_values_and_the_board_s_part(self):
+        proj = self.project({"kind": "uf2-drive"}, mcu="rp2040")
+        self.erase_app(proj, "{ unit = 0x1000, unit_max_ms = { unverified = 500 } }")
+        (proj / "boot/n/board.toml").write_text("[flash]\nerase_regions = [{ unit = 0x1000, unit_max_ms = 400 }]\n")
+        self.cargo = self.app_cargo
+        self.assertEqual(self.run_it(self.args(proj, drive="E:"), name="erase-time", answer="4 5"), 0)
+        self.assertEqual(self.reads, [])
+        r = measure.json.loads(next((self.root / "rec").glob("*/result.json")).read_text())
+        # 45 ms erases, 45 ms lost: the board's 400 ms part, not the MCU's 500.
+        self.assertEqual((r["erase_max_us"], r["unit_max_ms"], r["unit_max_unverified"]), (45_000, 400, False))
+        self.assertEqual((r["clock_continues"], r["feed_gap_max_ms"]), (False, 90))
 
     def test_a_probe_without_its_chip_is_refused_before_any_write(self):
         proj = self.project({"kind": "uf2-drive"}, mcu="rp2040")

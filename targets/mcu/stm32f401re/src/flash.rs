@@ -38,6 +38,17 @@ fn offset(addr: u32, len: usize) -> Result<u32, FlashError> {
         .ok_or(FlashError::Range)
 }
 
+/// Runs the erase `f`, timed in an `erase-time` build ([`erase_clock`]).
+#[cfg(feature = "erase-time")]
+fn measured<R>(f: impl FnOnce() -> R) -> R {
+    dagon_node::erase_time::timed(erase_clock::reference(), erase_clock::app_us, f)
+}
+
+#[cfg(not(feature = "erase-time"))]
+fn measured<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
+
 impl Flash for F401Flash<'_> {
     fn geometry(&self) -> &[FlashRegion] {
         &FLASH_REGIONS
@@ -54,9 +65,7 @@ impl Flash for F401Flash<'_> {
             return Err(FlashError::Align);
         }
         let off = offset(addr, len as usize)?;
-        self.0
-            .blocking_erase(off, off + len)
-            .map_err(|_| FlashError::Hw)
+        measured(|| self.0.blocking_erase(off, off + len)).map_err(|_| FlashError::Hw)
     }
 
     fn write(&mut self, addr: u32, data: &[u8]) -> Result<(), FlashError> {
@@ -66,5 +75,52 @@ impl Flash for F401Flash<'_> {
         }
         let off = offset(addr, data.len())?;
         self.0.blocking_write(off, data).map_err(|_| FlashError::Hw)
+    }
+}
+
+/// The clocks an `erase-time` build times each erase on: the cycle
+/// counter (DWT CYCCNT, counting through the stall, unlike the timer
+/// interrupt `embassy-time` counts periods by) as the reference, and the
+/// app's `embassy-time` clock, whose loss over an erase is the measure of
+/// the timer's continuation.
+#[cfg(feature = "erase-time")]
+pub mod erase_clock {
+    use core::sync::atomic::{AtomicU32, Ordering};
+
+    use dagon_node::erase_time::Reference;
+
+    static PER_US: AtomicU32 = AtomicU32::new(0);
+
+    fn cycles() -> u32 {
+        cortex_m::peripheral::DWT::cycle_count()
+    }
+
+    pub fn app_us() -> u64 {
+        embassy_time::Instant::now().as_micros()
+    }
+
+    /// Starts the cycle counter and measures its rate against the app's
+    /// clock over 10 ms (no erase runs yet): the node's start calls it
+    /// before the first erase.
+    pub fn start() {
+        // SAFETY: only the trace and cycle counter enable bits are set; no
+        // other code of the node uses the DCB or the DWT.
+        let mut p = unsafe { cortex_m::Peripherals::steal() };
+        p.DCB.enable_trace();
+        p.DWT.enable_cycle_counter();
+        let (c0, a0) = (cycles(), app_us());
+        embassy_time::block_for(embassy_time::Duration::from_millis(10));
+        let (c1, a1) = (cycles(), app_us());
+        let us = u32::try_from(a1.saturating_sub(a0))
+            .unwrap_or(u32::MAX)
+            .max(1);
+        PER_US.store((c1.wrapping_sub(c0) / us).max(1), Ordering::Relaxed);
+    }
+
+    pub fn reference() -> Reference {
+        Reference {
+            ticks: cycles,
+            per_us: PER_US.load(Ordering::Relaxed),
+        }
     }
 }

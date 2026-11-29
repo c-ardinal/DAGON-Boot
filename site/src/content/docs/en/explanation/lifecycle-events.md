@@ -1431,3 +1431,11 @@ the worst-case erase time of the board's flash part (and its datasheet
 value, cited in the definition), the watchdog margin left at the end of
 one erase, and the link's recovery after it (the parent's retry
 answered).
+
+`samples/hardware-test/measure.py masked-time` measures `masked_max_us`;
+`measure.py erase-time` (the `erase-time` measuring build) measures the
+rest: the longest erase of one unit, the time the app's clock lost over
+one (the STM32F401 times on its cycle counter, which checks the timer's
+continuation), the longest gap between two feeds of the hardware
+watchdog, and the longest time from the end of an erase to the next reply
+sent.

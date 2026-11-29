@@ -492,6 +492,8 @@ impl Link {
                 // The idle deadline runs from the reply: the request's own
                 // work (an erase) is not silence.
                 self.agent.reply_left(Instant::now().as_micros());
+                #[cfg(feature = "erase-time")]
+                dagon_node::erase_time::replied(u64::from(now_ms()));
                 if let Some(status) = reply_status(&out[..n]) {
                     self.agent.replied(status, now_ms().wrapping_sub(start));
                 }

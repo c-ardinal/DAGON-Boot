@@ -733,8 +733,19 @@ fn the_page_built_into_dagon_is_served_with_the_release_key() {
 }
 
 /// sim-pair with the F401 as a second coordinator: only what updating skips (V-23).
+/// The pair with a second RP2040 coordinator linked to the hub over USB.
 fn two_hubs() -> String {
-    YAML.replacen("role: node", "role: coordinator", 1)
+    YAML.replacen(
+        "\nbuses:",
+        "\n  - id: hub2\n    mcu: rp2040\n    role: coordinator\n    port: self-boot\n    tag: hub2\nbuses:",
+        1,
+    )
+    .replacen(
+        "links:\n",
+        "links:\n  - kind: usb-cdc\n    ends:\n      - { node: hub2, port: usb }\n      - { node: hub, port: usb }\n",
+        1,
+    )
+    .replacen("order: [seg, hub]", "order: [seg, hub2, hub]", 1)
 }
 
 #[test]
@@ -750,19 +761,19 @@ fn a_shape_not_updatable_yet_is_saved_and_its_updatable_part_compiled() {
     assert_eq!(st, 200, "{body}");
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["updatable"], true);
-    assert_eq!(v["skipped"], serde_json::json!({ "seg": "second-hub" }));
+    assert_eq!(v["skipped"], serde_json::json!({ "hub2": "second-hub" }));
     assert_eq!(
         std::fs::read_to_string(a.dir.join("topology/t.yaml")).unwrap(),
         y
     );
-    // The second coordinator is skipped: the compiled topology is the coordinator alone.
+    // The second coordinator is skipped: the compiled topology is the pair's.
     let t = dagon_topology::parse_str(&y).unwrap();
     let (sub, _) = dagon_topology::updatable_with(dagon_topology::defs::Registry::builtin(), &t);
     assert_eq!(
         dagon_topology::compile(&t).unwrap(),
         dagon_topology::compile(&sub).unwrap()
     );
-    assert_eq!(v["reach"], serde_json::json!(["hub"]));
+    assert_eq!(v["reach"], serde_json::json!(["hub", "seg"]));
     assert_eq!(compiled_tags(&y), reach_tags(&t, &v));
 
     // Reached whole: reach is every node, in the compiled table's order.

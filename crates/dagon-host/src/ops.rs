@@ -99,6 +99,56 @@ pub enum Silence {
     HistoryUnknown,
 }
 
+/// The records of peers a relaying node keeps (PEERS, all pages).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PeerRecords {
+    /// The peers that answered it at least once.
+    pub peers: Vec<Peer>,
+    /// Every record since its first write is kept, and every page was
+    /// read: a peer that is not among them never answered.
+    pub complete: bool,
+}
+
+/// What the records of the relaying node that reaches a node say of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Heard {
+    /// It answered the relaying node at least once.
+    Answered,
+    /// The records are complete and hold none of it: it never answered.
+    Never,
+    /// The records cannot be checked (not served, not read, not complete).
+    Unknown,
+}
+
+impl Heard {
+    /// What `records` (`None`: they could not be read) say of the peer on
+    /// `link` at `addr`.
+    pub fn of(records: Option<&PeerRecords>, link: u8, addr: u8) -> Heard {
+        match records {
+            Some(r) if r.peers.contains(&Peer { link, addr }) => Heard::Answered,
+            Some(r) if r.complete => Heard::Never,
+            _ => Heard::Unknown,
+        }
+    }
+
+    /// The case of a node with these records that does not answer.
+    pub const fn silence(self) -> Silence {
+        match self {
+            Heard::Answered => Silence::Lost,
+            Heard::Never => Silence::NeverReached,
+            Heard::Unknown => Silence::HistoryUnknown,
+        }
+    }
+}
+
+/// One topology node of [`Host::peer_map`]: its index, and its target with
+/// what the records say of it, or why it has no target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeHeard {
+    pub node: u8,
+    pub heard: core::result::Result<(Target, Heard), RouteError>,
+}
+
 impl Silence {
     pub const ALL: [Silence; 3] = [
         Silence::Lost,
@@ -215,44 +265,75 @@ impl<T: Transport, C: HostClock> Host<T, C> {
     }
 
     /// Tells the silent linked node `to` apart by the relaying node's
-    /// records of peers, read a page at a time (PEERS to the node the PC
-    /// is connected to). A record of the node is [`Silence::Lost`] whatever
-    /// else the records say; none in complete records is
-    /// [`Silence::NeverReached`]; anything that leaves the records
-    /// unchecked is [`Silence::HistoryUnknown`]. Only a transport error is
-    /// an error.
+    /// records of peers, read a page at a time (PEERS to the node that
+    /// reaches it, at any depth: [`Target::parent`]). A record of the node
+    /// is [`Silence::Lost`] whatever else the records say; none in complete
+    /// records is [`Silence::NeverReached`]; anything that leaves the
+    /// records unchecked is [`Silence::HistoryUnknown`]. Only a transport
+    /// error is an error.
     pub async fn silence(&mut self, to: Target) -> Result<Silence, T::Error> {
         let Some((relay, hop)) = to.parent() else {
             return Ok(Silence::HistoryUnknown);
         };
-        let node = Peer {
-            link: hop.link,
-            addr: hop.addr,
-        };
-        let mut read = 0usize;
+        let records = self.peer_records(relay).await?;
+        Ok(Heard::of(records.as_ref(), hop.link, hop.addr).silence())
+    }
+
+    /// The records of peers the relaying node `relay` keeps (PEERS, every
+    /// page). `None` when they cannot be read: it does not serve PEERS, a
+    /// page fails or does not parse, or the pages do not add up. Only a
+    /// transport error is an error.
+    pub async fn peer_records(&mut self, relay: Target) -> Result<Option<PeerRecords>, T::Error> {
+        let mut peers = Vec::new();
         for page in 0..=u8::MAX {
             let asked = request(|b| payload::encode_peers(page, b));
             let body = match self.call(relay, Cmd::Peers, &asked, REQUEST_MS).await {
                 Ok(b) => b,
                 Err(Error::Transport(e)) => return Err(Error::Transport(e)),
-                Err(_) => return Ok(Silence::HistoryUnknown),
+                Err(_) => return Ok(None),
             };
             let Ok(p) = PeersResp::parse(&body) else {
-                return Ok(Silence::HistoryUnknown);
+                return Ok(None);
             };
-            if p.peers().contains(&node) {
-                return Ok(Silence::Lost);
-            }
-            read += p.peers().len();
-            if p.peers().is_empty() || read >= usize::from(p.total) {
-                return Ok(if p.complete && read == usize::from(p.total) {
-                    Silence::NeverReached
-                } else {
-                    Silence::HistoryUnknown
-                });
+            peers.extend_from_slice(p.peers());
+            if p.peers().is_empty() || peers.len() >= usize::from(p.total) {
+                let complete = p.complete && peers.len() == usize::from(p.total);
+                return Ok(Some(PeerRecords { peers, complete }));
             }
         }
-        Ok(Silence::HistoryUnknown)
+        Ok(None)
+    }
+
+    /// What the records of the relaying nodes say of every node of
+    /// `topology` (its canonical binary) the PC reaches through one, at
+    /// any depth: each relaying node's records are read once. The node the
+    /// PC is connected to has no relaying node and is left out; a node
+    /// without a target has its reason. Only a transport error is an
+    /// error.
+    pub async fn peer_map(&mut self, topology: &[u8]) -> Result<Vec<NodeHeard>, T::Error> {
+        let topo = TopologyView::parse(topology)?;
+        let mut read: Vec<(Target, Option<PeerRecords>)> = Vec::new();
+        let mut out = Vec::new();
+        for node in 0..topo.node_count().min(usize::from(u8::MAX)) as u8 {
+            let heard = match self.target_of(&topo, node) {
+                Err(why) => Err(why),
+                Ok(Target::Local) => continue,
+                Ok(to) => {
+                    let (relay, hop) = to.parent().expect("a linked target has a parent");
+                    let at = match read.iter().position(|(r, _)| *r == relay) {
+                        Some(i) => i,
+                        None => {
+                            let records = self.peer_records(relay).await?;
+                            read.push((relay, records));
+                            read.len() - 1
+                        }
+                    };
+                    Ok((to, Heard::of(read[at].1.as_ref(), hop.link, hop.addr)))
+                }
+            };
+            out.push(NodeHeard { node, heard });
+        }
+        Ok(out)
     }
 
     /// Checks `bundle` (signature chain under `pubkey`, and that it was built

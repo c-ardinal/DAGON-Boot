@@ -9,9 +9,11 @@
 //! about; CAPS about any other command is the agent's.
 //!
 //! An answer is at most what the requester takes: the uplink's payload,
-//! and the one its HELLO named ([`OwnAgent::ceiling`]). That is the
-//! ingress of every tunnel, and a request whose answer would not fit it
-//! is refused before a link or a line is used.
+//! and the one its HELLO named ([`OwnAgent::ceiling`]), and a request
+//! whose answer would not fit it is refused before a link or a line is
+//! used. RELAY is held against the uplink alone: its answer goes back over
+//! that one link to the PC or to the relay before it on a route, which
+//! holds the end node's frame against what it takes in turn.
 
 use dagon_port::{Link, Nrst, SubControl};
 use dagon_proto::handler::{self, Handler};
@@ -202,7 +204,12 @@ where
             Ok(Asked::SubCtl(s)) => (self.lines(s).await, 0),
             Ok(Asked::I2cRaw(raw)) => self.i2c_raw(raw, room).await,
             Ok(Asked::UartRaw(raw)) => self.uart_raw(raw, room).await,
-            Ok(Asked::Relay(r)) => self.relay(&r, room).await,
+            // RELAY's answer goes back over this link alone: whoever
+            // sent it (the PC, or the relay before on a route) holds the
+            // end node's frame against what it takes. Held against the
+            // HELLO's ceiling, a relay on a route would take each hop's
+            // frame out of the tunnel again.
+            Ok(Asked::Relay(r)) => self.relay(&r, max, f.flags, f.seq).await,
             Ok(Asked::Peers(page)) => self.peers(page),
             Ok(_) => (Status::Unsupported, 0),
         };
@@ -274,6 +281,25 @@ where
         answer
     }
 
+    /// [`Pc::via`] for a RELAY sent on to the next relay, its frame what
+    /// `fill` writes into the port ([`Port::call_with`]). The next relay's
+    /// answer frame is longer than the end node's frame it holds: it may
+    /// take the whole buffer, and [`Pc::unwrap`] holds only the end node's
+    /// frame against what the requester takes.
+    async fn via_with(
+        &mut self,
+        port: &Port,
+        req: Req,
+        fill: impl FnOnce(&mut [u8]) -> Option<usize>,
+    ) -> (Status, usize) {
+        self.r.watch.idle(task::PC);
+        let margin = self.r.config.port_margin_ms;
+        let body = &mut self.resp[HEADER_LEN + 1 + payload::BULK_RESP_AT..];
+        let answer = port.call_with(req, fill, body, &self.r.clock, margin).await;
+        self.r.watch.busy(task::PC);
+        answer
+    }
+
     /// A request to a link worker, with the next id.
     fn req(&mut self, op: Op, addr: u8, timeout_ms: u16, read_len: u16) -> Req {
         let id = self.next_id;
@@ -295,8 +321,12 @@ where
     /// not have, an address that link does not take, or an inner frame
     /// that is not one whole frame within the tunnel from the `max` payload
     /// bytes the requester takes over that link ([`cmd::relay_admits`]);
-    /// E_UNSUPPORTED for a link the board does not wire.
-    async fn relay(&mut self, r: &RelayReq<'_>, max: usize) -> (Status, usize) {
+    /// E_UNSUPPORTED for a link the board does not wire. With a route, the
+    /// node on the link is the next relay: it gets a RELAY of the same
+    /// inner frame along the rest of the route, under the request's own
+    /// `flags` and `seq` (a resend stays a resend), and the answer is the
+    /// end node's frame from its answer ([`Pc::unwrap`]).
+    async fn relay(&mut self, r: &RelayReq<'_>, max: usize, fl: u8, seq: u8) -> (Status, usize) {
         let Some(route) = self.route(r.link) else {
             return (Status::Arg, 0);
         };
@@ -306,20 +336,61 @@ where
         let Some(port) = route.port else {
             return (Status::Unsupported, 0);
         };
+        let onward = r.onward();
         // Admitted: the inner frame is one whole frame.
-        let inner_cmd = Frame::decode(r.inner, usize::MAX).map_or(0, |(f, _)| f.cmd);
-        self.r.agent.relayed(r.link, r.addr, inner_cmd);
-        let wait = r.timeout_ms.unwrap_or(dagon_port::timeout::RELAY_WAIT_MS);
+        let sent_cmd = match onward {
+            Some(_) => Cmd::Relay as u8,
+            None => Frame::decode(r.inner, usize::MAX).map_or(0, |(f, _)| f.cmd),
+        };
+        self.r.agent.relayed(r.link, r.addr, sent_cmd);
+        let end_ms = r.timeout_ms.unwrap_or(dagon_port::timeout::RELAY_WAIT_MS);
+        let wait = dagon_port::timeout::relay_wait_ms(end_ms, r.route.len());
         let req = self.req(Op::Relay, r.addr, wait, 0);
-        let (status, len) = self.via(port, req, r.inner, max).await;
-        if status == Status::Ok {
-            let peer = Peer {
-                link: r.link,
-                addr: r.addr,
-            };
-            self.answered(peer, len);
+        let (status, len) = match onward {
+            None => self.via(port, req, r.inner, max).await,
+            Some(next) => {
+                let fill = |to: &mut [u8]| next.encode_frame(fl, seq, to).ok();
+                self.via_with(port, req, fill).await
+            }
+        };
+        if status != Status::Ok {
+            return (status, 0);
         }
-        (status, len)
+        let peer = Peer {
+            link: r.link,
+            addr: r.addr,
+        };
+        // The next relay is recorded for its answer, whatever the end
+        // node's.
+        self.answered(peer, len);
+        match onward {
+            None => (status, len),
+            Some(_) => self.unwrap(len, seq, usize::from(route.link.max_payload), max),
+        }
+    }
+
+    /// The next relay's answer, the `len` bytes now in the response's bulk,
+    /// to the RELAY sent on under `seq`: its status when it is not OK, else
+    /// the end node's frame it holds, moved to where the bulk starts.
+    /// E_FRAME for bytes that are not its answer (`egress`: the largest
+    /// payload of the link it came over), E_ARG for an end node's frame
+    /// longer than the `max` payload bytes the requester takes.
+    fn unwrap(&mut self, len: usize, seq: u8, egress: usize, max: usize) -> (Status, usize) {
+        let at = HEADER_LEN + 1 + payload::BULK_RESP_AT;
+        let Some(answer) = self.resp.get(at..at + len) else {
+            return (Status::Frame, 0);
+        };
+        let end = match RelayReq::end_frame(answer, seq, egress) {
+            Ok(end) => end,
+            Err(s) => return (s, 0),
+        };
+        let from = at + (end.as_ptr() as usize - answer.as_ptr() as usize);
+        let n = end.len();
+        if 1 + payload::BULK_RESP_AT + n > max {
+            return (Status::Arg, 0);
+        }
+        self.resp.copy_within(from..from + n, at);
+        (Status::Ok, n)
     }
 
     /// The node `peer` answered a relayed request with the `len` bytes

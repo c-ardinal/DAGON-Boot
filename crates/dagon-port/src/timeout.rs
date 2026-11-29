@@ -22,6 +22,21 @@ pub const REQUEST_MS: u32 = 300;
 /// How long a relay waits for a node when the RELAY request names no
 /// timeout: the plain-response wait.
 pub const RELAY_WAIT_MS: u16 = REQUEST_MS as u16;
+
+/// How long a relay waits for the next node of a RELAY whose end node
+/// waits `end_ms`, with `hops_after` relays between it and the end node
+/// (the RELAY's route): one [`REQUEST_MS`] more for each, so each relay's
+/// answer arrives while the one before it still waits. The requester
+/// waits one more than the first relay.
+pub const fn relay_wait_ms(end_ms: u16, hops_after: usize) -> u16 {
+    let more = hops_after as u32 * REQUEST_MS;
+    let all = end_ms as u32 + more;
+    if all > u16::MAX as u32 {
+        u16::MAX
+    } else {
+        all as u16
+    }
+}
 /// How much longer than a RELAY's own timeout a relaying node waits for
 /// its link worker before it answers E_TIMEOUT itself. A requester waits
 /// [`REQUEST_MS`] longer than the timeout it names, so the relay's answer,

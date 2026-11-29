@@ -1062,9 +1062,56 @@ impl<'a> Show<'a> {
     }
 }
 
+/// The hops a RELAY goes on along after the relay that takes it
+/// ([`relay::ROUTE`]): `link u8, addr u8` each, nearest first, at most
+/// [`relay::MAX_HOPS`] less one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Route<'a>(&'a [u8]);
+
+impl<'a> Route<'a> {
+    /// No hop follows: the node the RELAY names is the end node.
+    pub const EMPTY: Route<'static> = Route(&[]);
+
+    /// The route `bytes` spell (`link, addr` pairs); `None` for an odd
+    /// length or more hops than a route holds.
+    pub fn new(bytes: &'a [u8]) -> Option<Self> {
+        let whole = bytes.len().is_multiple_of(usize::from(relay::HOP_LEN));
+        let fits = bytes.len() <= usize::from(relay::ROUTE.max);
+        (whole && fits).then_some(Route(bytes))
+    }
+
+    pub fn bytes(&self) -> &'a [u8] {
+        self.0
+    }
+
+    /// Hops it names.
+    pub fn len(&self) -> usize {
+        self.0.len() / usize::from(relay::HOP_LEN)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The next hop and the route after it.
+    pub fn split_first(&self) -> Option<(Peer, Route<'a>)> {
+        match self.0 {
+            [link, addr, rest @ ..] => Some((
+                Peer {
+                    link: *link,
+                    addr: *addr,
+                },
+                Route(rest),
+            )),
+            _ => None,
+        }
+    }
+}
+
 /// RELAY request: forward `inner` (a complete frame) on `link`/`addr` and
-/// wait up to `timeout_ms`. Response: status, then the node's response
-/// frame as bulk ([`parse_bulk_resp`]).
+/// wait up to `timeout_ms`, or, with a `route`, send the next relay a RELAY
+/// of the same frame along the rest of it. Response: status, then the end
+/// node's response frame as bulk ([`parse_bulk_resp`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Relay<'a> {
     pub link: u8,
@@ -1072,49 +1119,128 @@ pub struct Relay<'a> {
     pub addr: u8,
     /// `None`: the relay's own wait for that link.
     pub timeout_ms: Option<u16>,
+    /// The hops after this one ([`Route::EMPTY`]: the node `link`/`addr`
+    /// names is the end node).
+    pub route: Route<'a>,
     pub inner: &'a [u8],
 }
 
 impl<'a> Relay<'a> {
-    /// The most bytes of a request around its inner frame: the link, both
-    /// fields and the delimiter.
+    /// The most bytes of a request without a route around its inner
+    /// frame: the link, both fields and the delimiter.
     pub const OVERHEAD_MAX: usize = 1 + 3 + 4 + 1;
 
     /// The bytes of an OK response around the node's response frame: the
     /// status and the delimiter.
     pub const RESP_OVERHEAD: usize = 1 + BULK_RESP_AT;
 
+    /// The most bytes of a request around its inner frame with a route of
+    /// `hops` hops: [`Relay::OVERHEAD_MAX`], and the route field's key,
+    /// length and hops. The same for every hop count, whatever the links.
+    pub const fn overhead(hops: usize) -> usize {
+        if hops == 0 {
+            Self::OVERHEAD_MAX
+        } else {
+            Self::OVERHEAD_MAX + 2 + hops * relay::HOP_LEN as usize
+        }
+    }
+
     /// The largest inner frame a relay forwards over a link carrying
     /// `egress` payload bytes, for a request that came in on a link
     /// carrying `ingress`: one frame of the egress link, and no more than
-    /// a RELAY request and its OK response carry on the ingress link. For
-    /// a relay reached through another, `ingress` is what the outer tunnel
-    /// carries as payload (its MTU less `frame_len(0)`).
+    /// a RELAY request and its OK response carry on the ingress link.
     pub const fn tunnel_mtu(ingress: usize, egress: usize) -> usize {
-        let request = ingress.saturating_sub(Self::OVERHEAD_MAX);
+        Self::forward_mtu(ingress, egress, 0)
+    }
+
+    /// [`Relay::tunnel_mtu`] for a request with a route of `rest` hops: the
+    /// RELAY the relay sends on over the egress link, with a route one hop
+    /// shorter around the same inner frame, must be one payload of that
+    /// link. Without a route, the inner frame itself is one frame of it.
+    pub const fn forward_mtu(ingress: usize, egress: usize, rest: usize) -> usize {
+        let request = ingress.saturating_sub(Self::overhead(rest));
         let response = ingress.saturating_sub(Self::RESP_OVERHEAD);
-        let link = crate::frame_len(egress);
-        let around = if request < response {
-            request
+        let link = if rest == 0 {
+            crate::frame_len(egress)
         } else {
-            response
+            egress.saturating_sub(Self::overhead(rest - 1))
         };
-        if link < around {
-            link
-        } else {
-            around
+        min(min(request, response), link)
+    }
+
+    /// The largest inner frame a RELAY from a requester taking `ingress`
+    /// payload bytes carries to the end node along links of `egress`
+    /// payload bytes each, nearest first (the first relay's link, then the
+    /// next relay's, and so on): each relay's [`Relay::forward_mtu`], its
+    /// ingress the link the RELAY came in on. 0 for no hop or more than
+    /// [`relay::MAX_HOPS`].
+    pub const fn route_mtu(ingress: usize, egress: &[usize]) -> usize {
+        if egress.is_empty() || egress.len() > relay::MAX_HOPS {
+            return 0;
         }
+        let mut mtu = usize::MAX;
+        let mut up = ingress;
+        let mut i = 0;
+        while i < egress.len() {
+            mtu = min(mtu, Self::forward_mtu(up, egress[i], egress.len() - 1 - i));
+            up = egress[i];
+            i += 1;
+        }
+        mtu
     }
 
     /// Whether a relay forwards this request from a link carrying
     /// `ingress` payload bytes over one carrying `egress`: its inner frame
     /// is one whole frame of this wire version (start, version, length and
-    /// CRC; the payload is not read) within [`Relay::tunnel_mtu`].
+    /// CRC; the payload is not read) within [`Relay::forward_mtu`] for its
+    /// route.
     pub fn admits(&self, ingress: usize, egress: usize) -> bool {
         let n = self.inner.len();
-        n <= Self::tunnel_mtu(ingress, egress)
+        n <= Self::forward_mtu(ingress, egress, self.route.len())
             && crate::Frame::decode(self.inner, n.saturating_sub(crate::frame_len(0)))
                 .is_ok_and(|(_, len)| len == n)
+    }
+
+    /// The RELAY the relay that takes this one sends the next relay: the
+    /// first hop of the route, the rest of it, the same wait and inner
+    /// frame. `None` without a route.
+    pub fn onward(&self) -> Option<Relay<'a>> {
+        let (next, rest) = self.route.split_first()?;
+        Some(Relay {
+            link: next.link,
+            addr: next.addr,
+            timeout_ms: self.timeout_ms,
+            route: rest,
+            inner: self.inner,
+        })
+    }
+
+    /// This RELAY as a whole request frame under `flags` and `seq` in
+    /// `out`; returns its length.
+    pub fn encode_frame(&self, flags: u8, seq: u8, out: &mut [u8]) -> Result<usize, FrameError> {
+        let room = out
+            .len()
+            .checked_sub(crate::frame_len(0))
+            .ok_or(FrameError::BufferTooSmall)?;
+        let n = self.encode(&mut out[crate::HEADER_LEN..][..room])?;
+        crate::finish(out, flags, seq, Cmd::Relay as u8, n)
+    }
+
+    /// The end node's response frame in `answer`, the next relay's answer
+    /// to the RELAY [`Relay::onward`] sent it under `seq`, over a link of
+    /// `max_payload` bytes: its status when that is not OK, E_FRAME for
+    /// bytes that are not that answer.
+    pub fn end_frame(answer: &[u8], seq: u8, max_payload: usize) -> Result<&[u8], Status> {
+        let (f, n) = crate::Frame::decode(answer, max_payload).map_err(|_| Status::Frame)?;
+        let ours = f.flags & crate::flags::RESP != 0 && f.seq == seq && f.cmd == Cmd::Relay as u8;
+        if !ours || n != answer.len() {
+            return Err(Status::Frame);
+        }
+        match f.payload.split_first() {
+            Some((&0, body)) => parse_bulk_resp(Cmd::Relay, body).map_err(|_| Status::Frame),
+            Some((&s, _)) => Err(Status::from_u8(s).unwrap_or(Status::Frame)),
+            None => Err(Status::Frame),
+        }
     }
 
     pub fn parse(b: &'a [u8]) -> Result<Self, Status> {
@@ -1123,10 +1249,15 @@ impl<'a> Relay<'a> {
     /// From a request the reader accepted.
     pub fn of(p: &Parsed<'a>) -> Result<Self, Status> {
         let [link] = at(p.core, 0)?;
+        let route = match p.field(&relay::ROUTE) {
+            None => Route::EMPTY,
+            Some(b) => Route::new(b).ok_or(Status::Arg)?,
+        };
         Ok(Relay {
             link,
             addr: byte(p, &relay::ADDR, link::UART_ADDR)?,
             timeout_ms: val(p, &relay::TIMEOUT_MS)?.map(u16::from_le_bytes),
+            route,
             inner: p.bulk,
         })
     }
@@ -1137,10 +1268,31 @@ impl<'a> Relay<'a> {
         if let Some(ms) = self.timeout_ms {
             w.field(&relay::TIMEOUT_MS, &ms.to_le_bytes())?;
         }
+        w.field_unless(&relay::ROUTE, self.route.bytes(), &[])?;
         w.bulk(self.inner)?;
         Ok(w.len())
     }
 }
+
+const fn min(a: usize, b: usize) -> usize {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+/// The most hops between the PC and a node, fixed: along links of an I2C
+/// link's payload each, the tunnel to the end node still carries a frame
+/// of every request and answer that reads a node (VERSION's the longest).
+const _: () = {
+    let i2c = crate::max_payload::I2C;
+    let mtu = Relay::route_mtu(crate::max_payload::USB, &[i2c; relay::MAX_HOPS]);
+    assert!(mtu >= crate::frame_len(1 + VersionResp::MAX_LEN));
+    // The route adds a hop's bytes, never a frame: each relay's overhead
+    // stays below a nested RELAY's (its frame and fields).
+    assert!(Relay::overhead(relay::MAX_HOPS - 1) < crate::frame_len(Relay::OVERHEAD_MAX));
+};
 
 /// Where the bulk of an OK RELAY or I2C_RAW response starts in its body
 /// (after the delimiter), for a relay that receives it in place.
@@ -1831,7 +1983,7 @@ mod tests {
             assert_eq!(CapsReq::parse(&b[..n]), Ok(req));
         }
         let c = CapsResp::of(Cmd::Relay);
-        assert_eq!(c.req_fields, FieldSet::EMPTY.with(1).with(2));
+        assert_eq!(c.req_fields, FieldSet::EMPTY.with(1).with(2).with(3));
         assert_eq!((c.resp_fields, c.tunnel_mtu), (FieldSet::EMPTY, None));
         let full = CapsResp {
             req_fields: FieldSet::from_bytes(&[0xFF; 8]).unwrap(),
@@ -1885,6 +2037,7 @@ mod tests {
             link: 0,
             addr: 0,
             timeout_ms: None,
+            route: Route::EMPTY,
             inner: &[],
         });
         assert_eq!(relay.response_max(), None);

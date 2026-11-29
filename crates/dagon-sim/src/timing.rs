@@ -311,6 +311,7 @@ mod tests {
             link,
             addr: 0x42,
             timeout_ms: Some(300),
+            route: dagon_proto::payload::Route::EMPTY,
             inner,
         };
         let mut p = vec![0u8; Relay::OVERHEAD_MAX + inner.len()];

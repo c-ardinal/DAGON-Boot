@@ -268,8 +268,8 @@ dagon_events::state_machine! {
                 emits PcDown = 0x02 { link: u8, addr: u8 }
                 observe(live);
             /// A RELAY request was admitted and goes to the node at `addr`
-            /// over the link `link` (its id); `cmd`: the inner frame's
-            /// command.
+            /// over the link `link` (its id); `cmd`: the command of the
+            /// frame sent there (RELAY when a route goes on from it).
             relay_request(link: u8, addr: u8, cmd: u8): Up => Up
                 emits RelayRequest = 0x03 { link: u8, addr: u8, cmd: u8 }
                 observe(live);

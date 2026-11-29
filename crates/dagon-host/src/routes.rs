@@ -21,7 +21,7 @@ pub struct Hop {
 
 /// The most RELAYs between the PC and a node: each one takes its frame and
 /// fields out of what the next may carry and adds its own wait.
-pub const MAX_HOPS: usize = 4;
+pub const MAX_HOPS: usize = dagon_proto::table::relay::MAX_HOPS;
 
 /// The hops to a node behind another relaying node, nearest first: two to
 /// [`MAX_HOPS`]. Equal routes are equal values.

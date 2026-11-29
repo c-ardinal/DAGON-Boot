@@ -181,6 +181,6 @@ stage0のあるself-bootのマイコンの、ブートローダのスロット1�
 |---|---|---|---|---|---|---|
 | `relay.pc_up` | 0x01 | `pc_up`: * → Up | `link: u8` (1 B), `addr: u8` (1 B) | live |  | PCとのリンクがフレームを送受信します: 起動時か、リンク切断後の最初のフレームが到着しました。`link`: その種類のコード。`addr`: そのリンクでのリレー自身のアドレス。 |
 | `relay.pc_down` | 0x02 | `pc_down`: * → Down | `link: u8` (1 B), `addr: u8` (1 B) | live |  | PCへの返答の送信に失敗しました。PCは切断済です。 |
-| `relay.relay_request` | 0x03 | `relay_request`: Up → Up | `link: u8` (1 B), `addr: u8` (1 B), `cmd: u8` (1 B) | live |  | RELAYのリクエストを受理し、リンク`link`（そのid）経由でアドレス`addr`のノードへ転送します。`cmd`: 内側のフレームのコマンド。 |
+| `relay.relay_request` | 0x03 | `relay_request`: Up → Up | `link: u8` (1 B), `addr: u8` (1 B), `cmd: u8` (1 B) | live |  | RELAYのリクエストを受理し、リンク`link`（そのid）経由でアドレス`addr`のノードへ転送します。`cmd`: 転送先へ送信するフレームのコマンド（経路が後続する場合はRELAY）。 |
 | `relay.child_control` | 0x04 | `child_control`: Up → Up | `link: u8` (1 B), `nrst: u8` (1 B), `boot0: u8` (1 B) | live |  | SUBCTLが、リンク`link`（そのid）上の復旧対象のリセット線とブートモード線を操作しました: `nrst`と`boot0`はリクエストの指定値（`payload::nrst`、`payload::boot0`）です。 |
 | `relay.child_raw` | 0x05 | `child_raw`: Up → Up | `addr: u8` (1 B), `len: u16` (2 B), `read_len: u16` (2 B) | live |  | I2C_RAWがアドレス`addr`のROMローダに到達しました: `len`バイトを書込し、`read_len`バイトの読出を要求しました。 |

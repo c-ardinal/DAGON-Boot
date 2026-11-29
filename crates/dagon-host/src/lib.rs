@@ -25,8 +25,8 @@ pub use dagon_romlink::esp::{EspError, Stats as SerialRomStats};
 pub use dagon_romlink::{RomError, Stats as RomStats};
 pub use ops::{
     agent_digest, app_digest, check_release, reason, rom_map, AgentAssets, ConfirmOutcome,
-    Discovery, NodeOutcome, NodeState, Outcome, RecoverAssets, RecoverPath, Silence, WritePath,
-    HUB_RECONNECT_MS, REASONS,
+    Discovery, Heard, NodeHeard, NodeOutcome, NodeState, Outcome, PeerRecords, RecoverAssets,
+    RecoverPath, Silence, WritePath, HUB_RECONNECT_MS, REASONS,
 };
 pub use percent::{transfer_percent, trial_percent};
 pub use ports::{Agent, Prompt};
@@ -315,15 +315,19 @@ impl<T: Transport, C: HostClock> Host<T, C> {
     }
 
     /// Largest payload a request to `to` may carry: the uplink's, and for a
-    /// linked node what the relay's tunnel over its link carries
-    /// ([`Relay::tunnel_mtu`]), hop after hop.
+    /// linked node what the tunnel along its route carries
+    /// ([`Relay::route_mtu`]).
     pub(crate) fn link_max(&self, to: Target) -> usize {
-        to.hops()
+        let up = self.transport.max_payload();
+        let egress: Vec<usize> = to
+            .hops()
             .iter()
-            .fold(self.transport.max_payload(), |up, hop| {
-                Relay::tunnel_mtu(up, usize::from(hop.max_payload))
-                    .saturating_sub(dagon_proto::frame_len(0))
-            })
+            .map(|h| usize::from(h.max_payload))
+            .collect();
+        if egress.is_empty() {
+            return up;
+        }
+        Relay::route_mtu(up, &egress).saturating_sub(dagon_proto::frame_len(0))
     }
 
     /// The target of topology node `node` of `topo` from [`Host::local`].
@@ -527,33 +531,35 @@ impl<T: Transport, C: HostClock> Host<T, C> {
     ) -> Result<Vec<u8>, T::Error> {
         let hops = to.hops();
         let seq = self.next_seq();
-        // One seq for each RELAY, the nearest relaying node's first.
-        let outer: Vec<u8> = hops.iter().map(|_| self.next_seq()).collect();
+        // One RELAY to the nearest relaying node, its route the hops after
+        // it: each relay sends the next one a RELAY of the same frame
+        // under this seq, and answers with the node's frame alone.
+        let relay_seq = (!hops.is_empty()).then(|| self.next_seq());
+        let route: Vec<u8> = hops.iter().skip(1).flat_map(|h| [h.link, h.addr]).collect();
         let mut attempt = 0;
         loop {
             let fl = if attempt == 0 { 0 } else { flags::RETRY };
-            // The request, then a RELAY around it for each hop from the
-            // node back to the PC, each waiting one request longer than
-            // what it carries.
-            let mut frame = encode(fl, seq, cmd as u8, payload);
-            let mut wait_ms = timeout_ms;
-            for (hop, &relay_seq) in hops.iter().zip(&outer).rev() {
-                let relay = Relay {
-                    link: hop.link,
-                    addr: hop.addr,
-                    timeout_ms: Some(wait_ms.min(u16::MAX as u32) as u16),
-                    inner: &frame,
-                };
-                let p = request(|b| relay.encode(b));
-                frame = encode(fl, relay_seq, Cmd::Relay as u8, &p);
-                wait_ms += REQUEST_MS;
-            }
-            let r = match outer.first() {
-                None => self.exchange(seq, cmd, &frame, timeout_ms).await,
-                Some(&first) => self
-                    .exchange(first, Cmd::Relay, &frame, wait_ms)
-                    .await
-                    .and_then(|resp| through(resp, &hops, &outer, seq, cmd)),
+            let frame = encode(fl, seq, cmd as u8, payload);
+            let r = match (hops.first(), hops.last(), relay_seq) {
+                (Some(first), Some(last), Some(relay_seq)) => {
+                    let relay = Relay {
+                        link: first.link,
+                        addr: first.addr,
+                        timeout_ms: Some(timeout_ms.min(u32::from(u16::MAX)) as u16),
+                        route: payload::Route::new(&route).expect("a target's hops fit a route"),
+                        inner: &frame,
+                    };
+                    let p = request(|b| relay.encode(b));
+                    let outer = encode(fl, relay_seq, Cmd::Relay as u8, &p);
+                    // Each relay waits one request longer than the one
+                    // after it, and the PC one longer than the first.
+                    let wait_ms = timeout_ms + hops.len() as u32 * REQUEST_MS;
+                    let max = usize::from(last.max_payload);
+                    self.exchange(relay_seq, Cmd::Relay, &outer, wait_ms)
+                        .await
+                        .and_then(|resp| relayed(&resp, max, seq, cmd))
+                }
+                _ => self.exchange(seq, cmd, &frame, timeout_ms).await,
             };
             let again = matches!(r, Err(Error::Timeout | Error::Relay(Status::Timeout)));
             if !again || attempt >= retries {
@@ -646,26 +652,6 @@ fn relayed<E>(resp: &[u8], max: usize, seq: u8, cmd: Cmd) -> Result<Vec<u8>, E> 
         return Err(Error::BadResponse);
     }
     Ok(f.payload.to_vec())
-}
-
-/// The node's response payload inside the RELAY responses of `hops`, whose
-/// requests went out under the seqs `outer`: each relaying node's answer
-/// holds the next one's, the last the node's own to (`seq`, `cmd`).
-fn through<E>(
-    mut resp: Vec<u8>,
-    hops: &[routes::Hop],
-    outer: &[u8],
-    seq: u8,
-    cmd: Cmd,
-) -> Result<Vec<u8>, E> {
-    for (i, hop) in hops.iter().enumerate() {
-        let (inner_seq, inner_cmd) = match outer.get(i + 1) {
-            Some(&next) => (next, Cmd::Relay),
-            None => (seq, cmd),
-        };
-        resp = relayed(&resp, usize::from(hop.max_payload), inner_seq, inner_cmd)?;
-    }
-    Ok(resp)
 }
 
 fn ok_body<E>(cmd: Cmd, payload: &[u8]) -> Result<Vec<u8>, E> {

@@ -916,7 +916,8 @@ class Run:
     # -- restore after a failure ---------------------------------------------
 
     def restore(self):
-        """After a failure: wait out trials (reads only), check the port is
+        """After a failure: ask the operator to turn back on each node a step
+        turned off, wait out trials (reads only), check the port is
         still the same hub (else write nothing), then bring every node back
         to a known-good confirmed version: the last release this run applied
         to every node (only the recorded copy, unaltered), else each node's
@@ -936,6 +937,9 @@ class Run:
             if spoiled:  # the node answers on its app; its boot core does not check out
                 raise Fail(f"{spoiled}: boot core spoiled by this run: write each with "
                            "`dagon flash <node>` (probe)")
+            for node in sorted(self.unplugged):  # a step failed before its plug
+                self.ask(f"Turn {node} back on.")
+            self.unplugged.clear()
             st = self.wait_settled({k: None for k in self.nodes}, "restore-wait")
             self.check_identity("restore")
             if self.good:
@@ -1894,6 +1898,10 @@ def selftest_operator():
             raise AssertionError("a lost node passed as never reached")
         except Fail as e:
             assert "'lost', want 'never reached'" in str(e), e
+        asked.clear()
+        rec = r.restore()  # the failed unplug left the watch off
+        assert asked == ["Turn watch back on."] and not r.unplugged, asked
+        assert rec["result"] == "ok" and rec["status"]["watch"]["version"] == "2.0.1", rec
 
         asked.clear()
         r = fresh(operator=False)

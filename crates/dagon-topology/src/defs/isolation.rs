@@ -680,6 +680,19 @@ pub fn rule(kind: Kind) -> &'static KindRule {
 }
 
 impl McuDef {
+    /// VERSION's isolation value (0x07) of a node of this MCU whose chip has
+    /// none of the listed root protections set (a chip as it leaves the
+    /// factory): what the simulator reports.
+    pub fn wire_isolation(&self) -> dagon_proto::payload::Isolation {
+        let i = self.isolation();
+        let kind = dagon_proto::payload::isolation::kind::NAMES
+            .iter()
+            .position(|n| *n == i.kind.as_str())
+            .unwrap_or(0) as u8;
+        let listed: Vec<u8> = i.root_protection.iter().map(|p| *p as u8 + 1).collect();
+        dagon_proto::payload::Isolation::of(kind, i.boot_extensions, &listed, |_| false, 0)
+    }
+
     /// `[isolation]`, or the `none` record when the definition leaves it out.
     pub fn isolation(&self) -> &Isolation {
         static NONE: Isolation = Isolation {
@@ -1027,4 +1040,34 @@ pub(super) fn ram(m: &McuDef) -> Result<(), String> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dagon_proto::payload::isolation as wire;
+
+    // VERSION's isolation codes (0x07) are the definition's names in order.
+    #[test]
+    fn the_wire_codes_name_the_definition_values() {
+        let levels = [Level::None, Level::Mpu, Level::Pms, Level::Tz];
+        assert_eq!(levels.map(Level::as_str), wire::level::NAMES);
+        let kinds = [
+            Kind::None,
+            Kind::Armv6mMpu,
+            Kind::Armv7mMpu,
+            Kind::Armv8mMpu,
+            Kind::Armv8mTz,
+            Kind::RiscvPmp,
+            Kind::RiscvEpmp,
+            Kind::EspPms,
+        ];
+        assert_eq!(kinds.map(Kind::as_str), wire::kind::NAMES);
+        for (i, name) in wire::protection::NAMES.iter().enumerate() {
+            let p: RootProtection = toml::Value::String(name.to_string()).try_into().unwrap();
+            let code = i as u8 + 1;
+            assert_eq!(p.reversible(), wire::protection::reversible(code), "{name}");
+            assert_eq!(p as u8 + 1, code, "{name}");
+        }
+    }
 }

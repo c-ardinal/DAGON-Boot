@@ -4,7 +4,7 @@
 use crate::timeout::{EraseLayout, Plan};
 use dagon_format::header::HEADER_SIZE;
 use dagon_format::Version;
-use dagon_proto::payload::{self, Peer, PeerLog, StatusResp};
+use dagon_proto::payload::{self, Isolation, Peer, PeerLog, StatusResp};
 
 /// Why a [`SlotStore`] call failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,6 +186,13 @@ pub trait SlotStore {
         None
     }
 
+    /// VERSION's isolation value (`dagon_proto::payload::Isolation`): the
+    /// MCU definition's `[isolation]` and the root protection the chip has
+    /// set. `None`: this board does not report it.
+    fn isolation(&mut self) -> Option<Isolation> {
+        None
+    }
+
     /// [`SlotStore::write_header`] for a slot of `target` (APP, or a
     /// `target_status` target this board keeps).
     fn write_target_header(
@@ -322,6 +329,9 @@ impl<S: SlotStore + ?Sized> SlotStore for &core::cell::RefCell<S> {
     }
     fn stage0_version(&mut self) -> Option<Version> {
         self.borrow_mut().stage0_version()
+    }
+    fn isolation(&mut self) -> Option<Isolation> {
+        self.borrow_mut().isolation()
     }
     fn note_peer(&mut self, peer: Peer) -> Result<(), StoreError> {
         self.borrow_mut().note_peer(peer)

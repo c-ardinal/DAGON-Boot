@@ -73,7 +73,9 @@ fn node_of(
         max_payload: payload as u16,
         trial_attempts: layout.trial_attempts(),
     };
-    Ok(SimNode::new(cfg, pubkey, flash, layout))
+    let mut node = SimNode::new(cfg, pubkey, flash, layout);
+    node.set_isolation(Some(def.wire_isolation()));
+    Ok(node)
 }
 
 /// What the building of a world carries from node to node.

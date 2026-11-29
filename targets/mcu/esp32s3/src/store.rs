@@ -29,7 +29,7 @@ use dagon_format::Digest;
 use dagon_port::timeout::{EraseLayout, EraseRegion, HeaderPlace, Plan, SlotLayout};
 use dagon_port::{Flash, Watchdog};
 use dagon_port::{SlotStore, StoreError};
-use dagon_proto::payload::{target, SlotState, StatusResp};
+use dagon_proto::payload::{target, Isolation, SlotState, StatusResp};
 
 /// One detached header sector (an erase unit) per slot in the dagon
 /// partition.
@@ -209,8 +209,38 @@ impl<F: Flash, O: Otadata, W: StoreWatchdog> EspStore<F, O, W> {
     }
 }
 
+/// VERSION's isolation value of a chip whose secure boot and flash
+/// encryption eFuses read `secure_boot` and `encryption` (both permanent
+/// once set).
+pub fn isolation_of(secure_boot: bool, encryption: bool) -> Isolation {
+    use dagon_proto::payload::isolation::protection::{ESP_FLASH_ENCRYPTION, ESP_SECURE_BOOT};
+    let on = |k| match k {
+        ESP_SECURE_BOOT => secure_boot,
+        ESP_FLASH_ENCRYPTION => encryption,
+        _ => false,
+    };
+    Isolation::of(
+        crate::ISOLATION_KIND,
+        crate::BOOT_EXTENSIONS,
+        crate::ROOT_PROTECTION,
+        on,
+        0,
+    )
+}
+
 impl<F: Flash, O: Otadata, W: StoreWatchdog> SlotStore for EspStore<F, O, W> {
     type Transition = Transition;
+
+    /// The definition's `[isolation]`, with the secure boot (SECURE_BOOT_EN)
+    /// and flash encryption (an odd SPI_BOOT_CRYPT_CNT) eFuses read.
+    #[cfg(all(target_arch = "xtensa", feature = "hal"))]
+    fn isolation(&mut self) -> Option<Isolation> {
+        use esp_hal::efuse;
+        Some(isolation_of(
+            efuse::read_bit(efuse::SECURE_BOOT_EN),
+            efuse::flash_encryption(),
+        ))
+    }
 
     /// Slots with a header are Written; otadata then sets the selected
     /// slot (Pending, Trying, Reverted) and the running one (Trying or
@@ -486,5 +516,33 @@ impl<F: Flash, O: Otadata, W: StoreWatchdog> SlotStore for EspStore<F, O, W> {
     ) -> Result<(), StoreError> {
         let at = self.place(t, slot).map_err(|_| StoreError::Range)?.header;
         flash_err(self.flash.read(at, out))
+    }
+}
+
+#[cfg(test)]
+mod isolation_tests {
+    use super::*;
+    use dagon_proto::payload::isolation::protection::{ESP_FLASH_ENCRYPTION, ESP_SECURE_BOOT};
+
+    #[test]
+    fn the_efuses_give_the_protection_set() {
+        let set = |i: Isolation| -> std::vec::Vec<(u8, bool)> {
+            i.listed().map(|p| (p.kind, p.on)).collect()
+        };
+        assert_eq!(
+            set(isolation_of(false, false)),
+            [(ESP_SECURE_BOOT, false), (ESP_FLASH_ENCRYPTION, false)]
+        );
+        assert_eq!(
+            set(isolation_of(true, false)),
+            [(ESP_SECURE_BOOT, true), (ESP_FLASH_ENCRYPTION, false)]
+        );
+        assert_eq!(
+            set(isolation_of(false, true)),
+            [(ESP_SECURE_BOOT, false), (ESP_FLASH_ENCRYPTION, true)]
+        );
+        let i = isolation_of(false, false);
+        // esp-pms, no boot extensions on the vendor 2nd stage.
+        assert_eq!((i.kind, i.boot_extensions, i.wrp_sectors), (7, false, 0));
     }
 }

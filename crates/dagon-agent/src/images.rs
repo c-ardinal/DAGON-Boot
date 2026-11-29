@@ -279,6 +279,11 @@ impl<S: SlotStore<Transition = Transition>> ImageStore<S> {
         self.store.stage0_version()
     }
 
+    /// The isolation value the store reads ([`SlotStore::isolation`]).
+    pub(crate) fn isolation(&mut self) -> Option<dagon_proto::payload::Isolation> {
+        self.store.isolation()
+    }
+
     /// The store, for the fold test's boot core.
     #[cfg(test)]
     pub(crate) fn store(&mut self) -> &mut S {

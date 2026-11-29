@@ -217,7 +217,17 @@ pub mod version {
     /// The same for slots A, B, factory.
     pub const APP_SLOTS: FieldSpec = FieldSpec::opt(12, 16, 16);
     pub const WIRE: FieldSpec = FieldSpec::opt(13, 1, 1);
-    pub const RESP: [FieldSpec; 6] = [BOOTCORE, MCU, STAGE0, BOOTCORE_SLOTS, APP_SLOTS, WIRE];
+    /// Isolation (`payload::Isolation`).
+    pub const ISOLATION: FieldSpec = FieldSpec::opt(7, 5, 5);
+    pub const RESP: [FieldSpec; 7] = [
+        BOOTCORE,
+        MCU,
+        ISOLATION,
+        STAGE0,
+        BOOTCORE_SLOTS,
+        APP_SLOTS,
+        WIRE,
+    ];
 }
 
 /// XFER_BEGIN request. Core: `target u8`, `total_len u32`.

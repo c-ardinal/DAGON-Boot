@@ -45,6 +45,11 @@ SLOT = re.compile(r"([ABF]):(\w+) ([^,\s]+)")
 # `dagon status`' versions line of a node; the boot core part is
 # `A:Confirmed 1.0.0 (running), B:Empty`, or `none (...)` / `unknown`.
 VERSIONS = re.compile(r"^(?P<id>[\w-]+): versions: stage0 [^;]+; boot core (?P<core>[^;]+); ")
+# Its isolation part at the end (VERSION 0x07, lifecycle-events 4.5): the level DAGON
+# enforces, the protection hardware, the root image's protection and the
+# fuse; `isolation unknown` from a node that does not report it.
+ISOLATION = re.compile(r"; isolation (?P<level>[\w-]+) \((?P<hardware>[^)]*)\); (?P<root>root [^;]+); "
+                       r"fuse (?P<fuse>[^;]+)$")
 # `dagon deploy`'s plan before its prompt (deploy-plan.txt is one, as the CLI prints it):
 #   deploy to <n> node(s) (<package file>):
 #     <node>  <version now, or (none)> -> <new version>
@@ -74,10 +79,13 @@ def parse_status(text, coordinator="hub"):
     to None. The CLI names the coordinator `hub` whatever its id."""
     out = {}
     boots = {}
+    isolations = {}
     for line in text.splitlines():
         v = VERSIONS.match(line.strip())
         if v:
             boots[v["id"]] = parse_core(v["core"])
+            i = ISOLATION.search(line.strip())
+            isolations[v["id"]] = i and {k: i[k] for k in ("level", "hardware", "root", "fuse")}
             continue
         m = LINE.match(line.strip())
         if m:
@@ -101,6 +109,7 @@ def parse_status(text, coordinator="hub"):
     for k, n in out.items():
         if n:
             n["boot"] = boots.get(k)
+            n["isolation"] = isolations.get(k)
     if "hub" in out and coordinator != "hub":
         out[coordinator] = out.pop("hub")
     return out
@@ -1206,6 +1215,17 @@ def selftest_core():
                         "hub: version 1.0.0, mcu 0x0001, wire 1, active 0, confirmed 0, attempts 0, "
                         "last reason 0, [A:Confirmed 1.0.0, B:Empty 0.0.0, F:Empty 0.0.0]\n",
                         "boss")["boss"]["boot"]["running"] == "A"
+
+    assert start["isolation"] is None
+    iso = parse_status(
+        "seg: version 2.0.4, mcu 0x0002, active 0, confirmed 0, attempts 0, last reason 0, "
+        "[A:Confirmed 2.0.4, B:Written 2.0.3, F:Empty 0.0.0]\n"
+        "seg: versions: stage0 0.1.0; boot core A:Confirmed 0.1.0 (running), B:Empty; "
+        "app A:Confirmed 2.0.4 (running), B:Written 2.0.3, F:Empty; wire 2; mcu 0x0002; "
+        "isolation none (armv7m-mpu, boot extensions); root reversibly protected (rdp1, wrp sectors 0,1); "
+        "fuse clear\n")["seg"]["isolation"]
+    assert iso == {"level": "none", "hardware": "armv7m-mpu, boot extensions",
+                   "root": "root reversibly protected (rdp1, wrp sectors 0,1)", "fuse": "clear"}, iso
 
     a_to_b = status("seg", "A:Written 0.1.0, B:Confirmed 2.1.1 (running)")
     check_core_on(a_to_b, "2.1.1", start["boot"])

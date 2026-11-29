@@ -56,10 +56,11 @@ fn every_id_the_reply_encodes_is_in_the_table() {
     }
     // Every number of the set is the command's own (1 to 31).
     assert!(version_id::TABLE.iter().all(|(t, _)| (1..=31).contains(t)));
-    let mut b = [0u8; 64];
+    let mut b = [0u8; 128];
     let full = VersionResp {
         wire: Some(2),
         mcu_id: Some(dagon_format::header::McuId([1; 8])),
+        isolation: Some(dagon_proto::payload::Isolation::default()),
         stage0: Some(Version::new(0, 1, 0)),
         boot_core: Some(Version::new(1, 0, 0)),
         core_slots: Some(VersionSlots::default()),

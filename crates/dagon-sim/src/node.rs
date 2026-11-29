@@ -417,6 +417,11 @@ impl SimNode {
         }
     }
 
+    /// VERSION reports `i` as the node's isolation value.
+    pub fn set_isolation(&mut self, i: Option<dagon_proto::payload::Isolation>) {
+        self.store.set_isolation(i);
+    }
+
     pub fn set_boot0(&mut self, high: bool) {
         self.boot0 = high;
     }

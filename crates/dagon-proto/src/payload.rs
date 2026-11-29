@@ -630,6 +630,8 @@ pub mod version_id {
     pub const APP_SLOTS: u8 = version::APP_SLOTS.num as u8;
     /// The wire version the agent speaks (`PROTO_VERSION`, u8).
     pub const WIRE: u8 = version::WIRE.num as u8;
+    /// Isolation and root protection: [`super::Isolation`].
+    pub const ISOLATION: u8 = version::ISOLATION.num as u8;
 
     /// Every number of the summary set and its value, as
     /// site/src/content/docs/en/explanation/lifecycle-events.md 5.4 lists them (a test keeps that
@@ -641,7 +643,7 @@ pub mod version_id {
         (0x04, "MCU definition version"),
         (0x05, "board definition version"),
         (0x06, "MCU identity (5.5): the image header's `mcu_id`, 8 bytes"),
-        (0x07, "isolation (4.5): `level u8`, `kind u8`, `boot_extensions u8`, `root_protection` (kind and exact level as the definition enumerates them, e.g. `rdp1`/`rdp2`, the write-protected sectors, and whether the level is reversible), `fuse` (Clear, or Tripped with the disabled extension's identity as the model encodes it, 5.5)"),
+        (0x07, "isolation (4.5), 5 bytes: `flags u8` (bits 0 to 3 the level DAGON enforces: 0 none, 1 mpu, 2 pms, 3 tz; bit 4 boot extensions; bit 5 the fuse tripped), `kind u8` (the definition's `[isolation] kind` in its order, 0 none), `listed u8` and `set u8` (the root protections the definition lists and those set on the chip now, bit `code - 1` for codes 1 `rdp1`, 2 `rdp2`, 3 `wrp`, 4 `esp-secure-boot`, 5 `esp-flash-encryption`; `rdp2` and the eFuse codes are irreversible), `wrp_sectors u8` (bit n sector n write-protected); the disabled extension's identity is not sent, so that VERSION fits the 64-byte link payload"),
         (0x08, "extensions, for display: a packed array, per linked extension `id` (32 bytes, zero padded), `trusted u8`, first 8 bytes of its source hash (4.7)"),
         (0x09, "extensions, for identity: a packed array, per trusted extension its full 32-byte source hash (4.7)"),
         (0x0A, "stage0 version: the version mark stage0 carries in its region (`dagon_format::stage0`; `Version`, LE u32); omitted for a stage0 without the mark and on a vendor-stage2 MCU"),
@@ -728,6 +730,173 @@ impl<const N: usize> VersionSlots<N> {
     }
 }
 
+/// The codes of VERSION's isolation value (0x07,
+/// site/src/content/docs/en/explanation/lifecycle-events.md 4.5 and
+/// 5.4): the enumerations of the MCU definition's `[isolation]` table, in
+/// its order (dagon-topology's `defs::isolation`; a test keeps them equal).
+pub mod isolation {
+    /// `level`: what DAGON enforces.
+    pub mod level {
+        pub const NONE: u8 = 0;
+        pub const MPU: u8 = 1;
+        pub const PMS: u8 = 2;
+        pub const TZ: u8 = 3;
+        /// Each code's definition name.
+        pub const NAMES: [&str; 4] = ["none", "mpu", "pms", "tz"];
+    }
+    /// `kind`: the protection hardware.
+    pub mod kind {
+        pub const NONE: u8 = 0;
+        /// Each code's definition name.
+        pub const NAMES: [&str; 8] = [
+            "none",
+            "armv6m-mpu",
+            "armv7m-mpu",
+            "armv8m-mpu",
+            "armv8m-tz",
+            "riscv-pmp",
+            "riscv-epmp",
+            "esp-pms",
+        ];
+    }
+    /// A root image protection (`root_protection`).
+    pub mod protection {
+        pub const RDP1: u8 = 1;
+        pub const RDP2: u8 = 2;
+        pub const WRP: u8 = 3;
+        pub const ESP_SECURE_BOOT: u8 = 4;
+        pub const ESP_FLASH_ENCRYPTION: u8 = 5;
+        /// Each code's definition name, from 1.
+        pub const NAMES: [&str; 5] = [
+            "rdp1",
+            "rdp2",
+            "wrp",
+            "esp-secure-boot",
+            "esp-flash-encryption",
+        ];
+        /// Whether a protection of `code` can be undone (an STM32 RDP
+        /// level 1 by a mass erase, its sector write protection through
+        /// the option bytes).
+        pub const fn reversible(code: u8) -> bool {
+            matches!(code, RDP1 | WRP)
+        }
+        /// Its definition name.
+        pub fn name(code: u8) -> Option<&'static str> {
+            NAMES.get(usize::from(code).checked_sub(1)?).copied()
+        }
+    }
+}
+
+/// One root image protection the MCU definition lists, as the node reads
+/// it from the hardware.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Protection {
+    /// [`isolation::protection`] code.
+    pub kind: u8,
+    /// Set on this chip now.
+    pub on: bool,
+}
+
+/// VERSION's isolation value (0x07), 5 bytes: `level` (bits 0 to 3 of
+/// the first byte; bit 4 boot extensions, bit 5 the fuse tripped), `kind
+/// u8`, the root
+/// protections the definition lists and those set on the chip now (two
+/// `u8` masks, bit `code - 1` of each [`isolation::protection`] code;
+/// whether one is reversible follows from its code), and the
+/// write-protected flash sectors (`u8`, bit `n` sector `n`). It is this
+/// short so that the whole VERSION answer fits the smallest link payload
+/// (64 bytes): the disabled extension's identity is not part of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Isolation {
+    pub level: u8,
+    pub kind: u8,
+    pub boot_extensions: bool,
+    pub fuse_tripped: bool,
+    listed: u8,
+    set: u8,
+    pub wrp_sectors: u8,
+}
+
+impl Isolation {
+    pub const LEN: usize = 5;
+    const LEVEL: u8 = 0x0F;
+    const FLAG_BOOT_EXTENSIONS: u8 = 0x10;
+    const FLAG_FUSE: u8 = 0x20;
+
+    /// The value of a node whose MCU definition names the protection
+    /// hardware `kind` ([`isolation::kind`]), whether it runs boot
+    /// extensions and the root protections it lists (codes), with `on`
+    /// telling which of those the chip has set now and `wrp_sectors` its
+    /// write-protected sectors. The level DAGON enforces is `none` and the
+    /// fuse clear until the extension sandbox runs: no extension is
+    /// isolated yet. A code outside [`isolation::protection`] is left out.
+    pub fn of(
+        kind: u8,
+        boot_extensions: bool,
+        listed: &[u8],
+        on: impl Fn(u8) -> bool,
+        wrp_sectors: u8,
+    ) -> Self {
+        let bit = |c: u8| match c {
+            1..=5 => 1u8 << (c - 1),
+            _ => 0,
+        };
+        let listed_mask = listed.iter().fold(0, |m, &c| m | bit(c));
+        let set = listed
+            .iter()
+            .filter(|&&c| on(c))
+            .fold(0, |m, &c| m | bit(c));
+        Isolation {
+            level: isolation::level::NONE,
+            kind,
+            boot_extensions,
+            fuse_tripped: false,
+            listed: listed_mask,
+            set,
+            wrp_sectors,
+        }
+    }
+
+    /// The protections listed, by code.
+    pub fn listed(&self) -> impl Iterator<Item = Protection> + '_ {
+        (1u8..=isolation::protection::NAMES.len() as u8)
+            .filter(|c| self.listed >> (c - 1) & 1 == 1)
+            .map(|kind| Protection {
+                kind,
+                on: self.set >> (kind - 1) & 1 == 1,
+            })
+    }
+
+    fn encode(&self) -> [u8; Self::LEN] {
+        let mut first = self.level & Self::LEVEL;
+        if self.boot_extensions {
+            first |= Self::FLAG_BOOT_EXTENSIONS;
+        }
+        if self.fuse_tripped {
+            first |= Self::FLAG_FUSE;
+        }
+        [first, self.kind, self.listed, self.set, self.wrp_sectors]
+    }
+
+    fn parse(b: &[u8]) -> Result<Self, Status> {
+        let [first, kind, listed, set, wrp_sectors] = at(b, 0)?;
+        let known = (1u8 << isolation::protection::NAMES.len()) - 1;
+        let first_known = Self::LEVEL | Self::FLAG_BOOT_EXTENSIONS | Self::FLAG_FUSE;
+        if first & !first_known != 0 || listed & !known != 0 || set & !listed != 0 {
+            return Err(Status::Arg);
+        }
+        Ok(Isolation {
+            level: first & Self::LEVEL,
+            kind,
+            boot_extensions: first & Self::FLAG_BOOT_EXTENSIONS != 0,
+            fuse_tripped: first & Self::FLAG_FUSE != 0,
+            listed,
+            set,
+            wrp_sectors,
+        })
+    }
+}
+
 /// VERSION response body: one field per value, numbered by
 /// [`version_id`]. Adding a value is a new number; a value left `None` is
 /// not sent.
@@ -736,6 +905,8 @@ pub struct VersionResp {
     pub wire: Option<u8>,
     pub mcu_id: Option<McuId>,
     pub stage0: Option<Version>,
+    /// The node's isolation and root protection ([`version_id::ISOLATION`]).
+    pub isolation: Option<Isolation>,
     /// The running boot loader ([`version_id::BOOTCORE`]).
     pub boot_core: Option<Version>,
     pub core_slots: Option<VersionSlots<2>>,
@@ -743,12 +914,12 @@ pub struct VersionResp {
 }
 
 // The whole reply (a status byte before the body) fits the smallest link.
-const _: () = assert!(VersionResp::MAX_LEN < crate::max_payload::I2C);
+const _: () = assert!(VersionResp::MAX_LEN < crate::max_payload::SMALLEST);
 
 impl VersionResp {
     /// The longest body (every value present).
     pub const MAX_LEN: usize =
-        6 * 2 + 1 + 8 + 4 + 4 + VersionSlots::<2>::LEN + VersionSlots::<3>::LEN;
+        7 * 2 + 1 + 8 + Isolation::LEN + 4 + 4 + VersionSlots::<2>::LEN + VersionSlots::<3>::LEN;
 
     pub fn parse(b: &[u8]) -> Result<Self, Status> {
         let p = rd(b, &Cmd::Version.spec().resp)?;
@@ -758,6 +929,10 @@ impl VersionResp {
             wire: val::<1>(&p, &version::WIRE)?.map(|[v]| v),
             mcu_id: val(&p, &version::MCU)?.map(McuId),
             stage0: val(&p, &version::STAGE0)?.map(Version::from_le_bytes),
+            isolation: p
+                .field(&version::ISOLATION)
+                .map(Isolation::parse)
+                .transpose()?,
             boot_core: val(&p, &version::BOOTCORE)?.map(Version::from_le_bytes),
             core_slots: slots2.map(VersionSlots::parse).transpose()?,
             app_slots: slots3.map(VersionSlots::parse).transpose()?,
@@ -771,6 +946,9 @@ impl VersionResp {
         }
         if let Some(v) = self.mcu_id {
             w.field(&version::MCU, &v.0)?;
+        }
+        if let Some(i) = self.isolation {
+            w.field(&version::ISOLATION, &i.encode())?;
         }
         if let Some(v) = self.stage0 {
             w.field(&version::STAGE0, &v.to_le_bytes())?;
@@ -2186,5 +2364,42 @@ mod tests {
         assert_eq!(VersionResp::parse(&bad_state[..n]), Err(Status::Arg));
         // A selector this agent does not know: a must field.
         assert_eq!(parse_version_req(&[0x25, 2, 0, 8]), Err(Status::Field));
+    }
+
+    #[test]
+    fn isolation_round_trips_and_names_its_codes() {
+        use isolation::protection::{name, reversible, RDP1, RDP2, WRP};
+        let iso = Isolation::of(2, true, &[RDP1, RDP2, WRP], |k| k != RDP2, 0b11);
+        let mut b = [0u8; 64];
+        let n = VersionResp {
+            isolation: Some(iso),
+            ..VersionResp::default()
+        }
+        .encode(&mut b)
+        .unwrap();
+        // key 7 * 2, length, none with boot extensions, armv7m-mpu, rdp1
+        // rdp2 wrp listed, rdp1 and wrp set, sectors 0 and 1.
+        assert_eq!(b[..n], [14, 5, 0x10, 2, 0b111, 0b101, 0b11]);
+        assert_eq!(VersionResp::parse(&b[..n]).unwrap().isolation, Some(iso));
+        let listed: std::vec::Vec<_> = iso.listed().map(|p| (p.kind, p.on)).collect();
+        assert_eq!(listed, [(RDP1, true), (RDP2, false), (WRP, true)]);
+        let tripped = Isolation {
+            fuse_tripped: true,
+            ..Isolation::of(0, false, &[], |_| true, 0)
+        };
+        assert_eq!(tripped.encode(), [0x20, 0, 0, 0, 0]);
+        assert_eq!(Isolation::parse(&tripped.encode()), Ok(tripped));
+        // An unknown flag or protection, set but not listed, a cut value.
+        for bad in [[0x40, 0, 0, 0, 0], [0, 0, 0x20, 0, 0], [0, 0, 1, 2, 0]] {
+            assert_eq!(Isolation::parse(&bad), Err(Status::Arg), "{bad:?}");
+        }
+        assert_eq!(Isolation::parse(&[0, 0, 0, 0]), Err(Status::Arg));
+        assert_eq!((name(WRP), name(0), name(6)), (Some("wrp"), None, None));
+        assert!(reversible(RDP1) && reversible(WRP) && !reversible(RDP2));
+        // A code outside the table is left out.
+        assert_eq!(
+            Isolation::of(0, false, &[9], |_| true, 0).listed().count(),
+            0
+        );
     }
 }

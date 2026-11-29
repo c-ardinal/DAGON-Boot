@@ -863,14 +863,23 @@ mod tests {
             "{lines:?}"
         );
         assert!(
-            lines[0].ends_with("; wire 2; mcu 644720c5da08d019"),
+            lines[0].ends_with(
+                "; wire 2; mcu 644720c5da08d019; isolation none (armv6m-mpu, boot extensions); \
+                 root replaceable (no protection offered); fuse clear"
+            ),
             "{lines:?}"
         );
         assert!(
             lines[1].contains(&format!("app A:Confirmed {OLD} (running)")),
             "{lines:?}"
         );
-        assert!(lines[1].ends_with("mcu 5d5cf11b0a9a0c54"), "{lines:?}");
+        assert!(
+            lines[1].ends_with(
+                "mcu 5d5cf11b0a9a0c54; isolation none (armv7m-mpu, boot extensions); \
+                 root replaceable (offers rdp1, rdp2, wrp); fuse clear"
+            ),
+            "{lines:?}"
+        );
         assert_eq!(lines[2], "far: not reachable (updating does not reach it)");
 
         seg(&mut w.sim.relay.borrow_mut()).predates = vec![dagon_proto::Cmd::Version as u8];

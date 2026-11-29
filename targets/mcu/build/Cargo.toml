@@ -14,3 +14,5 @@ toml = { version = "0.8", default-features = false, features = ["parse"] }
 # Checks the node's definitions against the hashes `dagon gen` wrote
 # (`defs.sha256`).
 sha2 = { version = "0.11", default-features = false }
+# VERSION's isolation codes the constants take (`isolation_rs`).
+dagon-proto = { path = "../../../crates/dagon-proto" }

@@ -36,11 +36,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "dagon-mcu-build"
+name = "dagon-format"
 version = "0.1.0"
 dependencies = [
  "sha2",
+]
+
+[[package]]
+name = "dagon-mcu-build"
+version = "0.1.0"
+dependencies = [
+ "dagon-proto",
+ "sha2",
  "toml",
+]
+
+[[package]]
+name = "dagon-proto"
+version = "0.1.0"
+dependencies = [
+ "dagon-format",
 ]
 
 [[package]]

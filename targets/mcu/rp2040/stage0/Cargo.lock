@@ -164,6 +164,7 @@ dependencies = [
 name = "dagon-mcu-build"
 version = "0.1.0"
 dependencies = [
+ "dagon-proto",
  "sha2",
  "toml",
 ]

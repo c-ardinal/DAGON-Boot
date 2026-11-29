@@ -88,6 +88,14 @@ fn of_mcu(mcu: &str) -> Config {
     }
 }
 
+/// A node of built-in MCU definition `mcu`: its slot layout and the
+/// isolation value VERSION reports.
+fn node_of(mcu: &str, config: Config, pubkey: [u8; 32], flash: SimFlash) -> SimNode {
+    let mut n = SimNode::new(config, pubkey, flash, Layout::of(mcu));
+    n.set_isolation(Some(mcu::simulated_mcu(mcu).wire_isolation()));
+    n
+}
+
 /// Hub on RP2040, answering on USB.
 pub fn hub_config() -> Config {
     Config {
@@ -116,17 +124,12 @@ pub fn f401_config() -> Config {
 /// its signature under `pubkey`), then its app with [`SimNode::provision`];
 /// a node with nothing to run stays silent (NACK).
 pub fn demo_hub(pubkey: [u8; 32], seed: u64) -> SimRelay {
-    let hub = SimNode::new(
-        hub_config(),
-        pubkey,
-        SimFlash::rp2040_4m(seed),
-        Layout::of("rp2040"),
-    );
-    let mut f401 = SimNode::new(
+    let hub = node_of("rp2040", hub_config(), pubkey, SimFlash::rp2040_4m(seed));
+    let mut f401 = node_of(
+        "stm32f401re",
         f401_config(),
         pubkey,
         SimFlash::stm32f401xe(seed ^ 1),
-        Layout::of("stm32f401re"),
     );
     f401.i2c_addr = Some(NODE_I2C_ADDR);
     let mut h = SimRelay::new(hub);
@@ -198,12 +201,7 @@ pub fn sample_hub(seed: u64) -> SimRelay {
         .expect("seg core fixture fits");
     seg.provision(sample::SEG_1_0_0, 0)
         .expect("seg fixture fits");
-    let mut watch = SimNode::new(
-        watch_config(),
-        pk,
-        SimFlash::esp32s3(seed ^ 2),
-        Layout::of("esp32s3"),
-    );
+    let mut watch = node_of("esp32s3", watch_config(), pk, SimFlash::esp32s3(seed ^ 2));
     watch
         .store()
         .provision_factory(sample::WATCH_1_0_0)

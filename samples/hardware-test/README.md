@@ -54,6 +54,9 @@ python samples/hardware-test/hwt.py run ... --from interrupt-seg
 # with the F401 ROM recovery (erases the seg whole through its ST-LINK)
 python samples/hardware-test/hwt.py run ... --erase-probe <VID:PID:serial>
 
+# with a person beside the nodes who turns the watch off and on when asked
+python samples/hardware-test/hwt.py run ... --only silent-watch --operator
+
 # no hardware: status parsing, plan check (deploy-plan.txt), crate versions,
 # --only, tampering, key cleanup, restore
 python samples/hardware-test/hwt.py selftest
@@ -148,7 +151,11 @@ only with `--erase-probe`, else SKIPPED); the F401's running boot core, then
 its app, given a signature that does not verify (`spoiled-core`, only with
 `--erase-probe`); the hub updating itself ten times
 (`hub-x10`); the watch written ten times over its UART link (`watch-x10`);
-a final good deploy.
+the watch turned off by a person when asked (`silent-watch`, only with
+`--operator`): `dagon status` names it `lost` (the hub recorded an answer
+from it before), an update to it stops with `watch: stopped: lost: ...` and
+nothing changed on any node, and turned back on it is on the version it
+ran; a final good deploy.
 
 Test versions are 2.0.N (the format is major.minor.patch only, no
 pre-release tags). A node's version is its crate's: before each deploy step

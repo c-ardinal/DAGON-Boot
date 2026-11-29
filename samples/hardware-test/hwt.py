@@ -115,6 +115,18 @@ def parse_status(text, coordinator="hub"):
     return out
 
 
+def silence_of(text):
+    """`dagon status` output -> {node: case} for each node without an
+    answer: the case the relaying node's records give it (`lost`,
+    `never reached`, `history unknown`)."""
+    out = {}
+    for line in text.splitlines():
+        m = re.match(r"^([\w-]+): no answer \([^)]*\); (.+)$", line.strip())
+        if m:
+            out[m[1]] = m[2]
+    return out
+
+
 def parse_core(text):
     """The boot core part of a versions line -> {"running": slot, slot: {...}};
     None for a node without boot core slots, or when they are not known."""
@@ -396,6 +408,12 @@ class Run:
         self.erase_probe = getattr(a, "erase_probe", None)  # probe-rs selector; None: no erase
         self.erased = set()  # nodes this run erased (silent until written through their ROM)
         self.spoiled = set()  # nodes a slot of which this run spoiled (until a ROM write)
+        # Steps a person does (`unplug`, `plug`): asked through `ask`, and
+        # run only with --operator. unplugged: {node: version it ran}.
+        self.operator = getattr(a, "operator", False)
+        self.ask = getattr(a, "ask", None) or (lambda text: input(f"{text} Then press Enter. "))
+        self.unplugged = {}
+        self.silences = {}  # the last status call's cases of the nodes without an answer
         self.lines = []  # the last CLI call's output lines, (ms from its start, line)
         self.times = []  # every image write the CLI timed (write_times)
 
@@ -474,6 +492,7 @@ class Run:
             rc, text, cmd, log = self.cli(["status"], f"status-{label}")
             st = parse_status(text, self.coord)
             if rc == 0 and all(k in st for k in self.nodes):
+                self.silences = silence_of(text)
                 return st
             time.sleep(self.setup["poll_s"])
         raise Fail(f"dagon status failed {self.setup['status_tries']} times (last {log.name})")
@@ -543,6 +562,10 @@ class Run:
             return self.erase(name, s, before)
         if kind == "spoil":
             return self.spoil(name, s, before)
+        if kind == "unplug":
+            return self.unplug(name, s, before)
+        if kind == "plug":
+            return self.plug(name, s, before)
         if kind == "status":
             bad = [k for k in self.nodes if not settled(before[k])]
             if bad:
@@ -574,6 +597,33 @@ class Run:
         check_on(st, node, want, flipped_from=before[node]["active"])
         unchanged(before, st, [k for k in self.nodes if k != node])
         return rc, cmd, log, st
+
+    def unplug(self, name, s, before):
+        """A person turns the node off (asked through `ask`): it must then
+        answer nothing, and `dagon status` must name its case as `case`
+        (default `lost`: the relaying node recorded an answer from it
+        before). The others are unchanged."""
+        node, case = s["node"], s.get("case", "lost")
+        expect(settled(before[node]), f"{node}: not on a confirmed version; not turned off")
+        self.ask(f"Turn {node} off (power switch, or unplug its supply; leave its link wired).")
+        self.unplugged[node] = before[node]["version"]
+        st = self.status(f"{name}-after")
+        expect(st[node] is None, f"{node} still answers after it was turned off")
+        seen = self.silences.get(node)
+        expect(seen == case, f"{node}: status names it {seen!r}, want {case!r}")
+        unchanged(before, st, [k for k in self.nodes if k != node])
+        return "-", 0, None, st, f"{node} off: {seen}"
+
+    def plug(self, name, s, before):
+        """A person turns the node back on: it must come back on the version
+        it ran when it was turned off, confirmed."""
+        node = s["node"]
+        expect(node in self.unplugged, f"{node}: no unplug step before")
+        self.ask(f"Turn {node} back on.")
+        v = self.unplugged.pop(node)
+        st = self.wait_settled({node: v}, f"{name}-after")
+        unchanged(before, st, [k for k in self.nodes if k != node])
+        return "-", 0, None, st, f"{node} back on {v}"
 
     def erase(self, name, s, before):
         """Erases the node's whole flash through its debug probe (`[setup.erase]`
@@ -689,6 +739,18 @@ class Run:
         args = ["deploy", *s.get("nodes", []), "--key", self.key]
         rc, text, cmd, log = self.cli(args, name, config=cfg, plan=(v, nodes, release),
                                       interrupt=inter)
+        if mode == "stopped":
+            # A node turned off (`unplug`): the CLI names its case and
+            # stops; nothing changes on any node.
+            case = s.get("case", "lost")
+            expect(rc != 0, "deploy to a node that is off succeeded")
+            for k in nodes:
+                want = f"{k}: stopped: {case}: " if k in self.unplugged else None
+                expect(not want or any(line.startswith(want) for line in text.splitlines()),
+                       f"no '{want}' line (see {log.name})")
+            st = self.status(f"{name}-after")
+            unchanged(before, st, self.nodes)
+            return cmd, rc, log, st, f"stopped: {case} ({', '.join(nodes)})"
         if mode == "ok":
             expect(rc == 0, f"deploy rc={rc}")
             st = self.status(f"{name}-after")
@@ -909,10 +971,13 @@ class Run:
             self.start_state = self.check_identity("run-start")
             for sc in scenarios:
                 verdict, i = "PASS", None
-                if sc.get("needs") == "erase-probe" and not self.erase_probe:
-                    self.record(sc["id"], 0, None, None, None, None, "SKIPPED", "no --erase-probe")
+                missing = {"erase-probe": not self.erase_probe,
+                           "operator": not self.operator}.get(sc.get("needs"))
+                if missing:
+                    why = f"no --{sc['needs']}"
+                    self.record(sc["id"], 0, None, None, None, None, "SKIPPED", why)
                     self.results.append({"id": sc["id"], "title": sc["title"],
-                                         "result": "SKIPPED (no --erase-probe)"})
+                                         "result": f"SKIPPED ({why})"})
                     continue
                 try:
                     self.check_identity(sc["id"])
@@ -1159,6 +1224,7 @@ def selftest():
     selftest_crate_version()
     selftest_select()
     selftest_restore()
+    selftest_operator()
     selftest_set_bin()
     selftest_core()
     with throwaway_dir() as d:
@@ -1705,6 +1771,11 @@ def fake_dagon(argv):
         if sys.stdin.readline().strip() != "y":
             return 1
         silent = [k for k in names if k in st.get("silent", [])]
+        if any(k in st.get("lost", []) for k in silent):  # turned off: the CLI stops
+            for k in silent:
+                print(f"{k}: stopped: lost: it answered before and does not answer; check its power")
+            path.write_text(json.dumps(st), encoding="utf-8")
+            return 1
         print(f"No answer from {', '.join(silent)}. Writing through the ROM loader rewrites all "
               "their contents. A loose wire also stops an answer: check it first.")
         print(PROMPT, end="", flush=True)
@@ -1729,6 +1800,69 @@ def fake_dagon(argv):
             print(f"{k}: erase 120 ms, data 300 ms, verify 20 ms")
     path.write_text(json.dumps(st), encoding="utf-8")
     return 0
+
+
+def selftest_operator():
+    """The unplug, deploy (expect stopped) and plug steps against the fake
+    CLI: the node turned off is named lost, the deploy to it stops with
+    nothing changed, and it comes back on the version it ran; without
+    --operator the scenario is SKIPPED and nothing is asked."""
+    setup = {"nodes": ["watch", "hub"], "coordinator": "hub", "hub_usb": "VID_C0DE",
+             "status_tries": 1, "poll_s": 0, "settle_timeout_s": 0}
+    node = {"version": "2.0.1", "active": 0, "slots": {"A": ["Confirmed", "2.0.1"], "B": ["Written", "1.0.0"]}}
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        state = tmp / "state.json"
+        fake = [sys.executable, __file__, "_fake-dagon", str(state)]
+        (tmp / "watch").mkdir()
+        (tmp / "watch" / "Cargo.toml").write_text('[package]\nname = "watch"\nversion = "2.0.1"\n')
+        (tmp / "dagon.toml").write_text('format = 1\n[build.watch]\npackage = "watch"\n')
+        release = tmp / "out" / "deploy" / "v2.0.40.dgb"
+        asked = []
+
+        def ask(text):  # the person: turns the watch off, then on
+            asked.append(text)
+            st = json.loads(state.read_text())
+            st["silent"] = ["watch"] if "off" in text else []
+            st["lost"] = st["silent"]
+            state.write_text(json.dumps(st))
+
+        def fresh(operator=True):
+            state.write_text(json.dumps({"coordinator": "hub", "mcu": "0x0001", "calls": [],
+                                         "deploy_version": "2.0.40", "release": str(release),
+                                         "nodes": {"watch": dict(node), "hub": dict(node)}}))
+            a = argparse.Namespace(project=tmp, dagon=None, key="k", port="COMX", out=tmp / "o",
+                                   dagon_argv=fake, operator=operator, ask=ask,
+                                   port_identity=lambda port: "USB\\VID_C0DE&PID_CAFE\\1")
+            r = Run(a, setup)
+            r.start_state = r.check_identity("start")
+            return r
+
+        r = fresh()
+        try:
+            r.step("silent", 0, {"do": "plug", "node": "watch"})
+            raise AssertionError("plugged a node never turned off")
+        except Fail as e:
+            assert "no unplug step" in str(e) and not asked, e
+        cmd, rc, log, st, note = r.step("silent", 0, {"do": "unplug", "node": "watch"})
+        assert st["watch"] is None and note == "watch off: lost" and r.unplugged == {"watch": "2.0.1"}
+        step = {"do": "deploy", "version": "2.0.40", "nodes": ["watch"], "expect": "stopped"}
+        cmd, rc, log, st, note = r.step("silent", 1, step)
+        assert rc == 1 and note == "stopped: lost (watch)" and st["hub"]["version"] == "2.0.1", (rc, note)
+        cmd, rc, log, st, note = r.step("silent", 2, {"do": "plug", "node": "watch"})
+        assert st["watch"]["version"] == "2.0.1" and not r.unplugged and len(asked) == 2, note
+        try:
+            r.step("silent", 3, {"do": "unplug", "node": "watch", "case": "never reached"})
+            raise AssertionError("a lost node passed as never reached")
+        except Fail as e:
+            assert "'lost', want 'never reached'" in str(e), e
+
+        asked.clear()
+        r = fresh(operator=False)
+        r.run([{"id": "silent-watch", "title": "t", "needs": "operator",
+                "steps": [{"do": "unplug", "node": "watch"}]}])
+        assert r.results[0]["result"] == "SKIPPED (no --operator)" and not asked, r.results
+    assert silence_of("seg: no answer (Timeout); history unknown\nhub: version 1") == {"seg": "history unknown"}
 
 
 def selftest_restore():
@@ -1856,6 +1990,8 @@ def main():
     r.add_argument("--from", dest="start", help="start at this scenario id")
     r.add_argument("--erase-probe", help="probe-rs probe (VID:PID[:serial]) that may erase the "
                    "[setup.erase] nodes; without it, scenarios that need it are SKIPPED")
+    r.add_argument("--operator", action="store_true", help="a person beside the nodes turns "
+                   "nodes off and on when asked; without it, scenarios that need one are SKIPPED")
     for p in (s, r):
         p.add_argument("--setup", default=str(HERE / "hwt.toml"), help="setup data and scenarios")
     sub.add_parser("selftest")

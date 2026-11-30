@@ -822,13 +822,31 @@ mod tests {
     }
 
     #[test]
-    fn deploy_sends_a_silent_node_without_rom_entry_to_the_direct_write() {
+    fn deploy_stops_at_a_silent_node_without_rom_entry_and_sends_nothing() {
         let w = world().unwrap();
         wipe(&w);
         let mut asked = 0;
         let e = write_seg(&w, &[], true, &mut asked).unwrap_err();
-        assert!(e.contains("dagon flash seg"), "{e}");
+        assert!(
+            e.contains("nothing was written") && e.contains("seg"),
+            "{e}"
+        );
         assert_eq!(asked, 0);
+        let mut relay = w.sim.relay.borrow_mut();
+        assert!(seg(&mut relay).flash().ops().is_empty(), "nothing erased");
+    }
+
+    /// A node that answered before and is off now (no ROM path) is named
+    /// `lost`, as `dagon status` names it: its power, not a direct write.
+    #[test]
+    fn a_silent_node_that_answered_before_is_named_lost_not_sent_to_the_direct_write() {
+        let w = world().unwrap();
+        let mut host = w.host();
+        block_on(host.hello(seg_at())).unwrap();
+        wipe(&w);
+        let line = crate::device::direct_stop(&mut host, &w.topology, SEG, "seg");
+        assert!(line.starts_with("stopped: lost: "), "{line}");
+        assert!(!line.contains("dagon flash"), "{line}");
     }
 
     #[test]

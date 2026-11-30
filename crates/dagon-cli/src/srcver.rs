@@ -61,6 +61,13 @@ fn workspace_version(dir: &Path) -> Result<String, String> {
     ))
 }
 
+/// Whether cargo's `stderr` is `--locked` refusing to add to a Cargo.lock
+/// what the crate now needs (a dependency added since the lock was
+/// written).
+pub(crate) fn lock_is_stale(stderr: &str) -> bool {
+    stderr.contains("cannot update the lock file") && stderr.contains("--locked")
+}
+
 /// Brings the crate's own entry in `dir`'s Cargo.lock to the `version`
 /// its Cargo.toml says, so a version the developer raised builds with no
 /// step of theirs. Only that entry changes, offline: every other package

@@ -243,7 +243,9 @@ pub(crate) fn conform_files(
 ) -> Result<Report, String> {
     let images = conform_images(images_dir)?;
     let mut sign = |m: &[u8]| *key.sk.sign([SIGN_DOMAIN, m].concat(), None);
-    let mut host = serial::host(port)?;
+    // The node under test may be the one on the port (--usb): the
+    // topology's uplink is not checked.
+    let mut host = serial::host(port, None)?;
     let report = run(&mut host, to, link, &images, &mut sign, timings.borrowed());
     crate::genfs::write_out(
         base,

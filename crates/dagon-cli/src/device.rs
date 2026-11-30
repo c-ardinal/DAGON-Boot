@@ -172,7 +172,7 @@ pub fn status(a: &StatusArgs) -> Res {
     let cfg = Config::load(a.config.as_deref())?;
     let t = optional_topology(a.topology.as_deref(), &cfg)?;
     println!("{}", crate::versions::known_text());
-    let mut host = serial::host(a.port.as_deref())?;
+    let mut host = serial::host(a.port.as_deref(), t.as_ref())?;
     let hub = block_on(host.status(Target::Local)).map_err(|e| format!("hub: {e:?}"))?;
     let reg = crate::defs::registry(&cfg)?;
     let hub_rows = t.as_ref().and_then(|t| hub_rows(&reg, t));
@@ -402,7 +402,7 @@ pub(crate) fn doctor_versions(
         Ok(n) => n.unwrap_or_default(),
         Err(e) => return vec![format!("node versions not read: {e}")],
     };
-    match serial::host(port) {
+    match serial::host(port, t) {
         Ok(mut host) => version_lines(&mut host, &nodes),
         Err(e) => vec![format!("node versions not read: {e}")],
     }
@@ -457,7 +457,7 @@ pub fn rollback(a: &RollbackArgs) -> Res {
     let node = a.node.as_str();
     let cfg = Config::load(a.config.as_deref())?;
     let t = read_topology(&cfg, &cfg.topology_path(a.topology.as_deref())?)?;
-    let mut host = serial::host(a.port.as_deref())?;
+    let mut host = serial::host(a.port.as_deref(), Some(&t))?;
     let mut print = |e: Event| println!("{node}: {} ({})", phase_name(e.phase), e.version);
     let v = rollback_node(
         &mut host,
@@ -500,7 +500,7 @@ pub fn recover(a: &RecoverArgs) -> Res {
     if !a.yes && !crate::prompt::confirm(&listing, &mut std::io::stdin().lock()) {
         return Err("nothing was written".into());
     }
-    let mut host = serial::host(a.port.as_deref())?;
+    let mut host = serial::host(a.port.as_deref(), Some(&t))?;
     host.timings = node_timings(&reg, &t)?;
     host.local = local(&reg, &t);
     let mut print = |e: Event| match e.phase {
@@ -752,7 +752,7 @@ pub fn apply(a: &ApplyArgs) -> Res {
     let bundle = read_file(Path::new(&dgb))?;
     crate::versions::check_number("bundle", &dgb.display().to_string(), &bundle)?;
 
-    let mut host = serial::host(a.port.as_deref())?;
+    let mut host = serial::host(a.port.as_deref(), Some(&t))?;
     let reg = crate::defs::registry(&cfg)?;
     // Every package written is kept (out/deploy), so it can be written back later.
     if let Some(k) = &key {

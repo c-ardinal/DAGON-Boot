@@ -21,6 +21,16 @@ Without `uplink` it is `usb-cdc` to dagon on a PC.
 
 The uplink is not part of the compiled topology, so existing 構成 and their packages stay the same.
 
+## From dagon on a PC
+
+A coordinator whose uplink is `wifi-tcp` or `ethernet` is reached over TCP. Give its address with `--port tcp://HOST:PORT`:
+
+```sh
+dagon status --port tcp://hub.local:4280
+```
+
+The frames are the same as on USB CDC. dagon checks the kind of `--port` against the uplink in the 構成 and, if they differ, stops without sending anything. dagon has no link for an uplink of `ble` or `can`.
+
 ## In DAGON Console
 
 In 準備 (define), the inspector offers each kind for a link and, on the coordinator, the kinds its MCU definition offers up for its uplink.

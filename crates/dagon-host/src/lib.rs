@@ -19,6 +19,8 @@ pub mod realign;
 pub mod rom;
 mod routes;
 pub mod serial_rom;
+#[cfg(feature = "std")]
+pub mod tcp;
 mod timings;
 
 pub use dagon_romlink::esp::{EspError, Stats as SerialRomStats};

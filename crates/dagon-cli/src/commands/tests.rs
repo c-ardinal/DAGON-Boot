@@ -3,10 +3,10 @@ use super::*;
 const SAMPLE: &str = include_str!("../../../../topology/sample.yaml");
 
 /// A work area for `dagon release`: the sample topology, a dagon.toml
-/// whose hub MCU (rp2040) has a masking budget unmeasured and an erase
-/// time unverified while every fact of the segment's (stm32f401re) is
-/// checked, a signing key outside any git work tree, and signed A/B app
-/// images of `nodes`.
+/// whose hub MCU (rp2040) has a masking budget and a request time
+/// unmeasured and an erase time unverified while every fact of the
+/// segment's (stm32f401re) is checked, a signing key outside any git
+/// work tree, and signed A/B app images of `nodes`.
 fn release_area(name: &str, nodes: &[&str]) -> (PathBuf, ReleaseBuildArgs) {
     let base = std::env::temp_dir().join(format!("dagon-release-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
@@ -15,6 +15,7 @@ fn release_area(name: &str, nodes: &[&str]) -> (PathBuf, ReleaseBuildArgs) {
     let mut toml = String::from(
         "format = 1\ntopology = \"t.yaml\"\n\
          [mcu_override.rp2040.execution]\nmasked_max_us = \"unmeasured\"\n\
+         request_max_ms = \"unmeasured\"\n\
          [[mcu_override.rp2040.execution.erase_regions]]\nstart = 0x1000_0000\n\
          unit_max_ms = { unverified = 450 }\n\
          [mcu_override.stm32f401re.execution]\nmasked_max_us = 20\nrequest_max_ms = 700\n",

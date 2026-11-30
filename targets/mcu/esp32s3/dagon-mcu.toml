@@ -194,10 +194,11 @@ flag = "unmeasured"
 # GitHub issue 118).
 masked_max_us = 110
 # The longest one request that erases nothing keeps the providing task
-# (the digest over a full slot in XFER_END or SET_PENDING) is to be
-# measured on the board
-# (samples/hardware-test/README.md, "Request time").
-request_max_ms = "unmeasured"
+# (the digest over a full slot in XFER_END or SET_PENDING): the longest
+# verify measured on the board, scaled to a full slot and rounded up
+# (M5StopWatch: verify 1,258 ms for a 392,000-byte image, slot 0x30_0000;
+# samples/hardware-test/README.md, "Request time", GitHub issue 120).
+request_max_ms = 10096
 flash_op = "cache-off-masked"
 # The ROM SPI flash write takes 4-byte aligned words (esp-storage 0.10,
 # FlashStorage::WORD_SIZE), and erased NOR flash reads 0xFF.

@@ -722,6 +722,7 @@ fn board_flash_merges_as_a_table_and_a_new_part_brings_its_whole_table() {
 #[test]
 fn open_facts_are_the_execution_facts_not_checked_on_the_nodes_flash() {
     let mcu = "[mcu_override.esp32s3.execution]\nmasked_max_us = \"unmeasured\"\n\
+               request_max_ms = \"unmeasured\"\n\
                [[mcu_override.esp32s3.execution.erase_regions]]\nstart = 0x0\n\
                unit_max_ms = { unverified = 450 }\n";
     let r = load("open", mcu).unwrap();

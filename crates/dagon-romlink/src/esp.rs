@@ -78,9 +78,8 @@ pub trait EspLink: StreamPort + HostClock {
 pub struct Plan<'a> {
     pub flash_bytes: u32,
     pub regions: &'a [Region<'a>],
-    /// Leave the loader at the end: the chip restarts into what it boots
-    /// (and after a failure that left no region half-written). `false`
-    /// keeps the loader running.
+    /// Leave the loader once every region matched: the chip restarts into
+    /// what was written. `false`, or a failure, keeps the loader running.
     pub reboot: bool,
     /// How long SYNC is sent, one every [`SYNC_WAIT_MS`], before the
     /// loader counts as absent: [`SYNC_MS`] after ENTER_ROM, longer while
@@ -318,11 +317,9 @@ fn per_mib(bytes: u32, ms_per_mib: u32) -> u32 {
 
 /// Writes `plan` through the loader on `link` and checks every region by
 /// the loader's MD5 of it. With [`Plan::reboot`] the chip leaves the loader
-/// at the end, and after a failure while the flash holds no region
-/// half-written (before the first FLASH_BEGIN, or between a region's
-/// matching MD5 and the next): it then boots what it booted before or what
-/// was written. A failure inside a region leaves the loader running for a
-/// retry; the error is the failure's either way.
+/// once every region matched. A failure leaves the loader running for a
+/// retry: the flash may hold an image only partly written, now or by an
+/// earlier attempt, so no restart is safe until a whole plan matches.
 pub async fn flash<L: EspLink>(link: &mut L, plan: &Plan<'_>) -> Result<Stats, EspError> {
     let started = link.now_ms();
     let mut s = Session {
@@ -334,27 +331,17 @@ pub async fn flash<L: EspLink>(link: &mut L, plan: &Plan<'_>) -> Result<Stats, E
         syncs: s.sync(plan.sync_ms.div_ceil(SYNC_WAIT_MS).max(1)).await?,
         ..Stats::default()
     };
-    let mut whole = true;
-    let wrote = write_regions(&mut s, plan, &mut stats, &mut whole).await;
-    if wrote.is_ok() || (plan.reboot && whole) {
-        let left = s.leave(plan.reboot).await;
-        // After a failure the failure is the error, not the way out.
-        if wrote.is_ok() {
-            left?;
-        }
-    }
-    wrote?;
+    write_regions(&mut s, plan, &mut stats).await?;
+    s.leave(plan.reboot).await?;
     stats.elapsed_ms = s.link.now_ms() - started;
     Ok(stats)
 }
 
-/// The flash setup and every region of `plan`; `whole` is false while a
-/// region is erased and not yet checked.
+/// The flash setup and every region of `plan`.
 async fn write_regions<L: EspLink>(
     s: &mut Session<'_, L>,
     plan: &Plan<'_>,
     stats: &mut Stats,
-    whole: &mut bool,
 ) -> Result<(), EspError> {
     s.command(
         cmd::SPI_ATTACH,
@@ -374,15 +361,8 @@ async fn write_regions<L: EspLink>(
         let blocks = len.div_ceil(BLOCK as u32);
         let begin = words([len, blocks, BLOCK as u32, r.addr, 0]);
         let wait = per_mib(len, ERASE_MS_PER_MIB);
-        // A refused FLASH_BEGIN erased nothing; any other end of it may have.
-        *whole = false;
-        if let Err(e) = s
-            .command(cmd::FLASH_BEGIN, 0, begin.as_flattened(), &[], wait)
-            .await
-        {
-            *whole = matches!(e, EspError::Failed { .. });
-            return Err(e);
-        }
+        s.command(cmd::FLASH_BEGIN, 0, begin.as_flattened(), &[], wait)
+            .await?;
         for (seq, part) in r.data.chunks(BLOCK).enumerate() {
             let mut block = [0xFFu8; BLOCK];
             block[..part.len()].copy_from_slice(part);
@@ -416,7 +396,6 @@ async fn write_regions<L: EspLink>(
         if !answer.data.eq_ignore_ascii_case(&hex) {
             return Err(EspError::Mismatch(r.addr));
         }
-        *whole = true;
     }
     Ok(())
 }

@@ -178,11 +178,13 @@ fn flash_end_without_an_open_download_is_refused_with_error_6() {
     assert!(!rom.rebooted());
 }
 
-/// A failure inside a region (erased, not checked) leaves the loader
-/// running, FORCE_DOWNLOAD_BOOT set, for a retry; a refusal before any
-/// erase leaves it, and the chip boots what it booted.
+/// Any failure leaves the loader running, FORCE_DOWNLOAD_BOOT set, for a
+/// retry: inside a region (erased, not checked), and at a refused
+/// FLASH_BEGIN too, whether a region before it already matched (the body
+/// is new, the header still old) or none did (an earlier attempt may have
+/// left the flash half-written).
 #[test]
-fn a_failure_leaves_the_loader_only_when_no_region_is_half_written() {
+fn any_failure_keeps_the_loader_for_a_retry() {
     let data = image(3000, 7);
     let inside = [Region {
         addr: 0x4000,
@@ -194,20 +196,27 @@ fn a_failure_leaves_the_loader_only_when_no_region_is_half_written() {
     let rom = w.rom.unwrap();
     assert!(!rom.rebooted() && rom.force_download());
 
-    let past = [Region {
+    let past = Region {
         addr: 0xFF_FFF8,
         data: &data[..16],
-    }];
-    let mut w = Wire::new(Some(SimEspRom::forced(b"")));
-    assert_eq!(
-        block_on(esp::flash(&mut w, &plan(&past))),
-        Err(EspError::Failed {
-            cmd: cmd::FLASH_BEGIN,
-            code: esp_rom::FAILED
-        })
-    );
-    let rom = w.rom.unwrap();
-    assert!(rom.rebooted() && !rom.force_download());
+    };
+    let first = Region {
+        addr: 0x1_0000,
+        data: &data,
+    };
+    for regions in [&[past][..], &[first, past][..]] {
+        let mut w = Wire::new(Some(SimEspRom::forced(b"")));
+        assert_eq!(
+            block_on(esp::flash(&mut w, &plan(regions))),
+            Err(EspError::Failed {
+                cmd: cmd::FLASH_BEGIN,
+                code: esp_rom::FAILED
+            })
+        );
+        let rom = w.rom.unwrap();
+        assert!(!rom.rebooted() && rom.force_download(), "{}", regions.len());
+        assert!(!rom.seen().contains(&cmd::WRITE_REG));
+    }
 }
 
 #[test]

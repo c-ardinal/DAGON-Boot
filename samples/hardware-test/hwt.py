@@ -995,6 +995,12 @@ class Run:
         ok = True
         try:
             self.start_state = self.check_identity("run-start")
+            off = move_off(self.start_state, scenarios, self.nodes)
+            if off:
+                cmd, rc, log, st, _ = self.step(
+                    "move-off", 0, {"do": "deploy", "version": MOVE_OFF, "nodes": off})
+                self.record("move-off", 0, cmd, rc, log, st, "ok",
+                            f"{', '.join(off)} ran a version this run deploys; now {MOVE_OFF}")
             for sc in scenarios:
                 verdict, i = "PASS", None
                 missing = {"erase-probe": not self.erase_probe,
@@ -1047,6 +1053,26 @@ class Run:
                       f"known-good confirmed release. Exact state:\n{json.dumps(final, indent=2)}")
                 return 2
         return 0 if ok else 1
+
+
+# The version a node moves to before the run when it already runs one the
+# run deploys to it: above the test range (2.0.N, 2.1.N), so no step
+# targets it.
+MOVE_OFF = "2.200.0"
+
+
+def move_off(start, scenarios, nodes):
+    """The nodes that run, at the start, a version some deploy step of
+    `scenarios` writes to them: `dagon deploy` leaves such a node as it is
+    (already on it), so the step would see no slot change. Silent nodes and
+    ROM writes are left out (nothing runs to compare)."""
+    planned = {k: set() for k in nodes}
+    for sc in scenarios:
+        for s in sc["steps"]:
+            if s["do"] == "deploy" and "rom" not in s:
+                for k in s.get("nodes", nodes):
+                    planned[k].add(s["version"])
+    return [k for k in nodes if start.get(k) and start[k]["version"] in planned[k]]
 
 
 def rollback_target(n):
@@ -1909,6 +1935,24 @@ def selftest_operator():
                 "steps": [{"do": "unplug", "node": "watch"}]}])
         assert r.results[0]["result"] == "SKIPPED (no --operator)" and not asked, r.results
     assert silence_of("seg: no answer (Timeout); history unknown\nhub: version 1") == {"seg": "history unknown"}
+    selftest_move_off()
+
+
+def selftest_move_off():
+    """A re-run: the nodes already on a version the run deploys to them move
+    off it first; a silent node, a ROM write and other versions do not."""
+    on = lambda v: {"version": v}  # noqa: E731
+    nodes = ["seg", "watch", "hub"]
+    run = [{"steps": [{"do": "deploy", "version": "2.0.1"},
+                      {"do": "deploy", "version": "2.0.3", "nodes": ["watch"]},
+                      {"do": "deploy", "version": "2.0.19", "nodes": ["seg"], "rom": ["seg"]}]}]
+    start = {"seg": on("2.0.19"), "watch": on("2.0.3"), "hub": on("2.0.1")}
+    assert move_off(start, run, nodes) == ["watch", "hub"], move_off(start, run, nodes)
+    start = {"seg": None, "watch": on("2.0.17"), "hub": on(MOVE_OFF)}
+    assert move_off(start, run, nodes) == []
+    assert all(MOVE_OFF != s["version"] for sc in tomllib.loads(
+        (HERE / "hwt.toml").read_text(encoding="utf-8"))["scenario"] for s in sc["steps"]
+        if "version" in s)
     assert silence_of("watch: no answer (Relay(Timeout)); lost") == {"watch": "lost"}
 
 

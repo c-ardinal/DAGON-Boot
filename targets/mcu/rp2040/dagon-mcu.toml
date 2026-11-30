@@ -359,7 +359,10 @@ flag = { unverified = "package" }
 # Unverified until checked on hardware. The masking budget of DAGON's own
 # code is to be measured on the board.
 [execution]
-masked_max_us = "unmeasured"
+# Twice the longest interrupt mask measured on the board (Waveshare RP2040-Touch-LCD-1.28:
+# 166 us, read from the backlight blinks; samples/hardware-test/measure.py masked-time,
+# GitHub issue 118).
+masked_max_us = 332
 # The longest one request that erases nothing keeps the providing task
 # (the digest over a full slot in XFER_END or SET_PENDING) is to be
 # measured on the board

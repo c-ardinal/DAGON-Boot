@@ -76,7 +76,7 @@ prefix = "["
 [execution]
 erased_value = 255
 flash_op = "fetch-stall"
-masked_max_us = "unmeasured"
+masked_max_us = 362
 request_max_ms = "unmeasured"
 write_unit = 4
 

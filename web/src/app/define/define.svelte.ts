@@ -7,6 +7,7 @@ import { connect, docWithDefaults, emptyDoc, fromYaml, isCoordinator, linked, li
 import type { SaveResult } from './cli.svelte.ts';
 import { keepComments } from './comments.ts';
 import { problems, type Problem } from './problems.ts';
+import { defaultView } from '../narrow.ts';
 
 /**
  * A document's content as one string: its defaults filled in (by the same code that fills
@@ -42,8 +43,8 @@ export class Define {
   doc = $state<Doc>(emptyDoc());
   /** `node:<id>`, `link:<to>`, `bus:<i>`, or null (the problem list shows). */
   selected = $state<string | null>(null);
-  /** Graph or table in the canvas place. */
-  view = $state<'graph' | 'table'>('graph');
+  /** Graph or table in the canvas place: the table first on a phone (narrow.ts). */
+  view = $state<'graph' | 'table'>(defaultView());
   status = $state('');
   alert = $state('');
   /** The last file read did not parse. */
@@ -282,7 +283,7 @@ export class Define {
     this.load(emptyDoc());
     this.status = '';
     this.alert = '';
-    this.view = 'graph';
+    this.view = defaultView();
   }
 
   /**

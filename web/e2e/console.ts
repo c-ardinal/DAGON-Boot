@@ -1,12 +1,12 @@
 import type { Page } from '@playwright/test';
 
-/** Opens the development simulator's Console on the sample 構成, in 準備. */
+/** Opens the development simulator's Console on the sample 構成, in 準備: on its graph, or on a phone its table. */
 export async function openSample(page: Page, query = 'sim'): Promise<void> {
   await page.goto(`/?${query}`);
   await page.getByRole('button', { name: 'プロジェクト作成' }).click();
   await page.getByRole('radio', { name: 'サンプルから作成' }).click();
   await page.getByRole('button', { name: '名称と保存先の決定' }).click();
-  await page.locator('.node').first().waitFor();
+  await page.locator('.node, .edit-area.table').first().waitFor();
   await settled(page);
 }
 

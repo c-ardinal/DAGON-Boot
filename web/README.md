@@ -109,6 +109,12 @@ The page meets the principle in two tiers. The boundary between them is 1024 px 
   and its bubble, and the drawer stack under the canvas, and the page scrolls down. Menus and dialogs fit the window's
   width. The CSS media queries and `src/app/narrow.ts` use the same width. The narrow test in `e2e/layout.spec.ts`
   checks 320 × 256, 640 × 360, 640 × 720 and 1023 × 700 in every state.
+- **767 px and narrower:** the phone tier, a part of the narrow tier. The header keeps one row (the brand's mark,
+  the project's name, 接続 and ☰). The mode toggle, 準備's view toggle (表／グラフ) and the mode's actions stand in
+  a bar fixed to the window's foot (`src/screens/BottomNav.svelte`); a window under 480 px high leaves it at the
+  page's foot. 準備 opens on the table, with the graph one press away in that bar, and the parts window opens from
+  ノードの追加. `PHONE_QUERY` in `src/app/narrow.ts` and the CSS media queries use the same width.
+  `e2e/phone.spec.ts` checks 320 × 568, 375 × 667, 414 × 896 and 767 × 800, and that 768 px and wider show none of it.
 
 ## Release key
 

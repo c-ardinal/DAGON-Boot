@@ -7,7 +7,8 @@
 //! write and of that reservation. After any cut the log loads, a slot the
 //! write did not touch still starts, and the boot core writes the image
 //! again and the boot decision starts it: no state is left that cannot be
-//! recovered.
+//! recovered. The app's way into update mode (REBOOT mode 1, UPDATE_STAY
+//! in the same log) is checked over the same layout, power cuts included.
 
 mod cut;
 
@@ -23,7 +24,7 @@ use dagon_format::header::*;
 use dagon_format::statelog::kind;
 use dagon_mcu_stm32f401re::layout::*;
 use dagon_mcu_stm32f401re::{KindSStore, ERASE_REGIONS, TRIAL_ATTEMPTS};
-use dagon_proto::payload::{mode, role, target, SetPending, XferBegin, XferChunk};
+use dagon_proto::payload::{mode, reboot_mode, role, target, SetPending, XferBegin, XferChunk};
 use dagon_proto::{flags, max_payload, split_status, Cmd, Frame, Status};
 use ed25519_compact::{KeyPair, Seed};
 
@@ -250,4 +251,116 @@ fn a_power_cut_at_every_step_of_a_boot_core_write_leaves_every_state_recoverable
             covered.table(&POWER_LOSS)
         ),
     );
+}
+
+/// The app's session over `f`, running APP slot A; `receives`: the boot
+/// core receives on a link (`BoardDef::BOOT_CORE_RECEIVES`). `None` when
+/// the log does not load.
+fn app_session(f: &Cut, receives: bool) -> Option<Agent<KindSStore<Cut>, Chain, Ed25519Small>> {
+    let store = KindSStore::load(f.clone(), &LOG, SLOTS, &ERASE_REGIONS, 0)
+        .ok()?
+        .with_cores(&CORE_SLOTS, true)
+        .with_update_mode(receives);
+    let cfg = Config {
+        mcu_id: MCU_ID,
+        port_kind: port_kind::SELF_BOOT,
+        target_tag: target_tag("node-f401"),
+        role: role::NODE,
+        mode: mode::APP,
+        max_payload: max_payload::I2C as u16,
+        trial_attempts: TRIAL_ATTEMPTS,
+    };
+    Some(Agent::new(cfg, verifier(), store, chain()))
+}
+
+/// REBOOT mode 1 to the app over `f`: its status, `None` when the app's
+/// log does not load.
+fn hand_over(f: &Cut, receives: bool) -> Option<Status> {
+    let mut a = app_session(f, receives)?;
+    let mut p = [0u8; 8];
+    let n = dagon_proto::payload::encode_reboot(reboot_mode::UPDATE, &mut p).unwrap();
+    Some(call(&mut a, 1, Cmd::Reboot, &p[..n]))
+}
+
+/// What the boot core's start sees: whether an UPDATE_STAY waits, which
+/// the start consumes (as the boot core does before its listen window).
+fn takes_stay(f: &mut Cut) -> bool {
+    Log::load(f, &LOG).and_then(|mut l| l.take_stay(f)) == Ok(true)
+}
+
+/// The app hands over to the boot core's update mode: REBOOT mode 1
+/// records one UPDATE_STAY, a second one adds nothing, and the boot core's
+/// next start takes it once. On a board whose boot core receives on no
+/// link the app refuses it with E_UNSUPPORTED and writes nothing.
+#[test]
+fn the_app_hands_over_once_and_refuses_when_the_boot_core_cannot_receive() {
+    let mut f = installed();
+    assert_eq!(hand_over(&f, true), Some(Status::Ok));
+    let written = *f.ops.borrow();
+    assert_eq!(hand_over(&f, true), Some(Status::Ok));
+    assert_eq!(
+        *f.ops.borrow(),
+        written,
+        "a waiting stay is not recorded again"
+    );
+    assert!(takes_stay(&mut f), "the boot core enters update mode");
+    assert!(!takes_stay(&mut f), "and only once");
+    assert_eq!(
+        boots(&mut f),
+        Some(Decision::Boot {
+            slot: 0,
+            entry: SLOTS.slots[0].body,
+            trial: false
+        }),
+        "the confirmed app still starts after update mode"
+    );
+
+    let mut f = installed();
+    assert_eq!(hand_over(&f, false), Some(Status::Unsupported));
+    assert_eq!(*f.ops.borrow(), 0, "nothing written");
+    assert!(!takes_stay(&mut f));
+}
+
+/// A power cut at every flash operation of the hand-over, on a log whose
+/// face lacks the room (so it is compacted first), leaves the confirmed
+/// app starting, and the app can hand over again after it.
+#[test]
+fn a_power_cut_at_every_step_of_the_hand_over_leaves_the_app_starting() {
+    let ops = {
+        let f = installed_full();
+        let generation = Log::load(&mut f.copy(), &LOG).unwrap().generation;
+        assert_eq!(hand_over(&f, true), Some(Status::Ok));
+        let after = Log::load(&mut f.copy(), &LOG).unwrap().generation;
+        assert!(after > generation, "the full log is compacted first");
+        let n = *f.ops.borrow();
+        n
+    };
+    assert!(ops > 3, "{ops}");
+    let mut cuts = 0;
+    let mut broken = Vec::new();
+    for n in 0..ops {
+        for half in [false, true] {
+            let mut f = installed_full();
+            f.cut = Some((n, half));
+            let _ = hand_over(&f, true);
+            cuts += 1;
+            let mut after = f.copy();
+            let stay = takes_stay(&mut after.copy());
+            let started = boots(&mut after);
+            let again = hand_over(&after, true);
+            let taken = takes_stay(&mut after);
+            match started {
+                Some(Decision::Boot {
+                    slot: 0,
+                    trial: false,
+                    ..
+                }) if again == Some(Status::Ok) && taken => {}
+                _ => broken.push(format!(
+                    "op={n} half={half}: stay={stay} start={started:?} again={again:?} taken={taken}"
+                )),
+            }
+        }
+    }
+    println!("power cuts: {cuts}, broken states: {}", broken.len());
+    assert!(broken.is_empty(), "{broken:#?}");
 }

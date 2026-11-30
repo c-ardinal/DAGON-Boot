@@ -16,7 +16,6 @@
 
 use std::{env, fs, path::PathBuf};
 
-use dagon_topology::defs::board_boot::BusKind;
 use dagon_topology::defs::codegen::{boot_build, boot_verify_stamp, bootcore_clock_build, Hal};
 use dagon_topology::defs::{BoardDef, McuDef};
 use dagon_topology::schema::LinkKind;
@@ -31,7 +30,7 @@ fn link_build(board: Option<&BoardDef>) {
     let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let mcu: McuDef = toml::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let bus = board.and_then(|b| {
-        let bus = b.buses.iter().find(|x| x.dagon && x.kind == BusKind::I2c)?;
+        let bus = b.dagon_i2c_bus()?;
         Some((bus, b.default_link.as_ref().and_then(|l| l.addr)))
     });
     let rs = match bus {

@@ -34,7 +34,7 @@ fn reached(wiring: &str) -> Vec<&str> {
 
 fn wiring_of(t: &Topology, id: &str) -> String {
     let index = t.nodes.iter().position(|n| n.id == id).unwrap();
-    wiring_rs(t, index, None, &[], None)
+    wiring_rs(t, index, None, &[], None, false)
 }
 
 #[test]

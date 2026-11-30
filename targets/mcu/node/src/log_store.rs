@@ -71,6 +71,10 @@ pub struct LogStore<F, M> {
     cell_holds: bool,
     /// The erase regions the board returns (`BoardDef::ERASE_REGIONS`).
     regions: &'static [EraseRegion],
+    /// The node's boot core receives on a link, so the app may hand over
+    /// to its update mode (REBOOT mode 1); without it the hand-over is
+    /// refused, writing nothing.
+    hands_over: bool,
     tail: Tail,
     mcu: PhantomData<M>,
 }
@@ -127,6 +131,7 @@ impl<F: Flash, M: LogMcu> LogStore<F, M> {
             cores: None,
             cell_holds: false,
             regions,
+            hands_over: false,
             tail: Tail::default(),
             mcu: PhantomData,
         }
@@ -140,6 +145,18 @@ impl<F: Flash, M: LogMcu> LogStore<F, M> {
         LogStore {
             cores: Some(cores),
             cell_holds,
+            ..self
+        }
+    }
+
+    /// The app's hand-over to the boot core's update mode (REBOOT mode
+    /// 1): `boot_core_receives` tells whether the node's boot core
+    /// receives on some link (the board's fact, which the MCU package
+    /// gives). Without this call, or with `false`, the store refuses the
+    /// hand-over (`Unsupported`, E_UNSUPPORTED), writing nothing.
+    pub fn with_update_mode(self, boot_core_receives: bool) -> Self {
+        LogStore {
+            hands_over: boot_core_receives,
             ..self
         }
     }
@@ -366,6 +383,20 @@ impl<F: Flash, M: LogMcu> SlotStore for LogStore<F, M> {
     fn keep_room(&mut self) -> Result<(), StoreError> {
         self.log
             .reserve(&mut self.flash, trial_room(M::TRIAL_ATTEMPTS))
+            .map_err(|_| StoreError::Flash)
+    }
+
+    /// The hand-over to the boot core's update mode: UPDATE_STAY in the
+    /// log, after the room the store keeps for trials and the boot core's
+    /// UPDATE_DONE (`Log::request_stay`, compacting first when the face
+    /// lacks it). `Unsupported` when the boot core receives on no link
+    /// ([`LogStore::with_update_mode`]).
+    fn request_update_mode(&mut self) -> Result<(), StoreError> {
+        if !self.hands_over {
+            return Err(StoreError::Unsupported);
+        }
+        self.log
+            .request_stay(&mut self.flash, trial_room(M::TRIAL_ATTEMPTS))
             .map_err(|_| StoreError::Flash)
     }
 

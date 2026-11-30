@@ -242,7 +242,8 @@ pub fn board_rs(b: &BoardDef) -> String {
          /// `[default_link] baud`.\npub const DEFAULT_LINK_BAUD: Option<u32> = {};\n\
          /// `[boot] led` as a GPIO number (MCUs that number their pins).\npub const BOOT_LED_GPIO: Option<u8> = {};\n\
          /// `[boot] led_active`.\npub const BOOT_LED_ACTIVE_HIGH: bool = {};\n\
-         /// `[boot] halt` when it blinks: the period in ms.\npub const HALT_BLINK_PERIOD_MS: Option<u32> = {};\n",
+         /// `[boot] halt` when it blinks: the period in ms.\npub const HALT_BLINK_PERIOD_MS: Option<u32> = {};\n\
+         {}",
         b.id,
         b.flash_bytes,
         opt(link.and_then(|l| l.addr).map(|a| format!("{a:#04x}"))),
@@ -250,6 +251,7 @@ pub fn board_rs(b: &BoardDef) -> String {
         opt(led.and_then(gpio_number)),
         boot.led_active == Active::High,
         opt(blink),
+        dagon_i2c_bus_rs(b.dagon_i2c_bus().is_some()),
     );
     for x in &b.buses {
         let bus = code_ident(&x.id).to_uppercase();
@@ -295,6 +297,17 @@ pub fn board_rs(b: &BoardDef) -> String {
         }
     }
     o
+}
+
+/// `DAGON_I2C_BUS`: whether the board has a DAGON I2C bus
+/// ([`BoardDef::dagon_i2c_bus`]). Written into a board package's def.rs
+/// and a node's wiring.rs alike, so an MCU package tells whether its boot
+/// core receives.
+pub fn dagon_i2c_bus_rs(has: bool) -> String {
+    format!(
+        "/// The board has a DAGON I2C bus (`[[bus]]` with `dagon = true`).\n\
+         pub const DAGON_I2C_BUS: bool = {has};\n"
+    )
 }
 
 /// The erase regions of nodes on a board (the loader's effective regions,

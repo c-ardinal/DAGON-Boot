@@ -1,14 +1,12 @@
 //! What the link task does once a reply has been sent (or failed to be).
 //! Pure, so the ordering rules are tested on the host.
 
-use crate::rom::Method;
-
 /// Follow-up attached to a reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Then {
     Nothing,
-    /// ENTER_ROM accepted.
-    Rom(Method),
+    /// ENTER_ROM accepted: the method to enter (`dagon_port::Recovery`).
+    Rom(u8),
     /// REBOOT accepted; reset after this many ms (`allow_reboot_now`).
     Reboot(u32),
     /// An agent reply: a CONFIRM may have ended the trial.
@@ -19,7 +17,7 @@ pub enum Then {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Next {
     Stay,
-    EnterRom(Method),
+    EnterRom(u8),
     /// Reset after this many ms, feeding meanwhile.
     Reset(u32),
     CheckTrial,
@@ -49,7 +47,7 @@ mod tests {
 
     #[test]
     fn rom_entry_only_after_the_reply_left() {
-        let m = Method::ForceDownloadBoot;
+        let m = dagon_proto::payload::rom_method::FORCE_DOWNLOAD_BOOT;
         assert_eq!(next(Then::Rom(m), true), Next::EnterRom(m));
         assert_eq!(next(Then::Rom(m), false), Next::RomReplyLost);
         assert_eq!(next(Then::Reboot(300), true), Next::Reset(300));

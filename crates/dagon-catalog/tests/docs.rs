@@ -146,8 +146,9 @@ fn the_limitations_gap_list_is_generated() {
 
 /// What the catalog says the tree has, named as code so the build checks
 /// it: a port's path as a trait bound (this file stops building when the
-/// trait is gone, private or no longer a trait), a part's path by `use`.
-/// Evaluates to the paths as written.
+/// trait is gone, private or no longer a trait; a generic one with a
+/// stand-in argument), a part's path by `use`. Evaluates to the paths as
+/// written, without the stand-in.
 macro_rules! named_in_code {
     (ports: $($t:path),* ; parts: $($($p:ident)::+),* $(,)?) => {{
         $({
@@ -176,14 +177,18 @@ fn what_the_catalog_says_the_tree_has_is_checked_by_the_build() {
             dagon_sign::Signer,
             dagon_sign::KeyStore,
             dagon_core::DecisionPolicy,
+            dagon_core::LogStorage<()>,
             dagon_host::BuildRunner,
             dagon_host::Agent,
             dagon_port::Watchdog,
             dagon_port::SlotStore,
+            dagon_port::Recovery,
             dagon_events::Extension,
             dagon_events::BoardBringUp,
             dagon_events::Display,
             dagon_events::LogSink,
+            dagon_agent::UpdateProtocol,
+            dagon_agent::Diagnostics,
             dagon_port::NodeLink;
         parts:
             dagon_agent::image,
@@ -191,7 +196,13 @@ fn what_the_catalog_says_the_tree_has_is_checked_by_the_build() {
             dagon_events::Composed,
     )
     .iter()
-    .map(|s| s.replace(' ', ""))
+    .map(|s| {
+        s.replace(' ', "")
+            .split('<')
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    })
     .collect();
     let mut catalog = BTreeSet::new();
     for p in PORTS {

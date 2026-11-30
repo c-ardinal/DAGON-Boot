@@ -130,6 +130,8 @@ Two ports are replaced without code. The others are replaced in a program of you
 | `BuildRunner` | `dagon_host::ports::BuildRunner` | `cargo build` | Implement `build()`: it builds one node image and returns the executable. |
 | `CryptoProvider`, `Digest` | `dagon_format::CryptoProvider`, `dagon_format::Digest` | SHA-256 and SHA-512 in software (`dagon_format::Software`) | Implement the two hashes and pass the provider to `dagon_agent::Agent::with_crypto` and `dagon_ed25519::Ed25519Small::with_crypto`. |
 | `DecisionPolicy` | `dagon_core::boot::DecisionPolicy` | The pending slot before the confirmed one, at most `max_attempts` times | Implement `trial()` and pass it to `dagon_core::boot::decide_with`. |
+| `UpdateProtocol` | `dagon_agent::UpdateProtocol` | The DAGON wire (`dagon_agent::DagonWire`) | Implement `decode()`, `refusal()` and `reply()`, and pass it to `dagon_agent::Agent::with_ports`. The session runs its guards on every request the protocol decodes. |
+| `Diagnostics` | `dagon_agent::Diagnostics` | None (`dagon_agent::NoDiagnostics`) | List the extra VERSION field numbers in `VERSION_IDS`, implement `version_field()`, and pass it to `dagon_agent::Agent::with_ports`. DAGON's own fields stay DAGON's. |
 
 A signer whose key stays in an HSM:
 

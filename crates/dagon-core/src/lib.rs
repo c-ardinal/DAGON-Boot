@@ -11,6 +11,7 @@ pub mod key;
 pub mod log;
 
 pub use boot::DecisionPolicy;
+pub use log::LogStorage;
 
 #[cfg(kani)]
 mod proofs;

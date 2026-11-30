@@ -312,3 +312,103 @@ impl<'a> FieldWriter<'a> {
         Ok(self)
     }
 }
+
+/// Longest value [`insert_field`] gives a field: one length byte.
+pub const INSERTED_MAX: usize = 0x7F;
+
+/// Puts optional field `num` into the fields of `buf[..len]` (no core, no
+/// bulk), where its number places it. `value` writes the value into the
+/// room past them (less a key and a length byte, [`INSERTED_MAX`] bytes at
+/// most) and returns its length. The fields' new length; `None`, the
+/// fields as they were, when `num` is 0 or takes a key of more than one
+/// byte, a field of `num` is there, the fields do not read, or `value`
+/// gives nothing or more than its room.
+pub fn insert_field(
+    buf: &mut [u8],
+    len: usize,
+    num: u8,
+    value: impl FnOnce(&mut [u8]) -> Option<usize>,
+) -> Option<usize> {
+    if num == 0 || num >= 0x40 {
+        return None;
+    }
+    let mut rest = buf.get(..len)?;
+    let mut at = len;
+    while !rest.is_empty() {
+        let here = len - rest.len();
+        let n = varint(&mut rest).ok()? >> 1;
+        if n == 0 || n == u32::from(num) {
+            return None;
+        }
+        if n > u32::from(num) {
+            at = here;
+            break;
+        }
+        let l = varint(&mut rest).ok()? as usize;
+        take(&mut rest, l).ok()?;
+    }
+    let end = buf.len().min(len + 2 + INSERTED_MAX);
+    let room = buf.get_mut(len + 2..end)?;
+    let room_len = room.len();
+    let n = value(room).filter(|n| *n <= room_len)?;
+    let [key, l] = buf.get_mut(len..len + 2)? else {
+        return None;
+    };
+    (*key, *l) = (num * 2, n as u8);
+    buf.get_mut(at..len + 2 + n)?.rotate_right(2 + n);
+    Some(len + 2 + n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::payload::VersionResp;
+
+    const BOOT: FieldSpec = FieldSpec::opt(1, 4, 4);
+    const WIRE: FieldSpec = FieldSpec::opt(13, 1, 1);
+
+    fn fields(buf: &mut [u8]) -> usize {
+        let mut w = FieldWriter::new(buf);
+        w.field(&BOOT, &[1, 2, 3, 4]).unwrap();
+        w.field(&WIRE, &[1]).unwrap();
+        w.len()
+    }
+
+    fn put(v: &[u8]) -> impl FnOnce(&mut [u8]) -> Option<usize> + '_ {
+        move |out| {
+            out.get_mut(..v.len())?.copy_from_slice(v);
+            Some(v.len())
+        }
+    }
+
+    #[test]
+    fn an_inserted_field_goes_where_its_number_places_it() {
+        let mut buf = [0u8; 32];
+        let n = fields(&mut buf);
+        let n = insert_field(&mut buf, n, 2, put(&[0xAA, 0xBB])).unwrap();
+        let n = insert_field(&mut buf, n, 0x10, put(&[0xCC])).unwrap();
+        assert_eq!(
+            buf[..n],
+            [2, 4, 1, 2, 3, 4, 4, 2, 0xAA, 0xBB, 26, 1, 1, 0x20, 1, 0xCC]
+        );
+        // A reader that does not know them skips them.
+        let v = VersionResp::parse(&buf[..n]).unwrap();
+        assert_eq!(v.wire, Some(1));
+        assert_eq!(v.boot_core.map(|v| v.to_le_bytes()), Some([1, 2, 3, 4]));
+    }
+
+    #[test]
+    fn a_field_that_is_there_or_does_not_fit_leaves_the_fields_as_they_were() {
+        let mut buf = [0u8; 12];
+        let n = fields(&mut buf);
+        let before = buf;
+        assert_eq!(insert_field(&mut buf, n, 13, |_| Some(0)), None);
+        assert_eq!(insert_field(&mut buf, n, 2, |o| Some(o.len() + 1)), None);
+        assert_eq!(insert_field(&mut buf, n, 0, |_| Some(0)), None);
+        assert_eq!(insert_field(&mut buf, n, 0x40, |_| Some(0)), None);
+        assert_eq!(insert_field(&mut buf, n, 2, |_| None), None);
+        assert_eq!(buf[..n], before[..n]);
+        // Only the room past the fields is the value's.
+        assert_eq!(insert_field(&mut buf, n, 2, |o| Some(o.len())), Some(12));
+    }
+}

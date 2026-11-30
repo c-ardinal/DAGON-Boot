@@ -57,7 +57,8 @@ enum Ctl {
     /// Moves the simulator by the ms once the hub has read what the host
     /// wrote; answers with the bytes the hub sent on that connection.
     Advance(u64, Option<Counts>, Sender<u64>),
-    Fault(Fault),
+    /// Applies the fault, then answers.
+    Fault(Fault, Sender<()>),
     Stop,
 }
 
@@ -120,9 +121,13 @@ impl TcpHub {
         }
     }
 
-    /// Injects `f` (replacing the one before).
+    /// Injects `f` (replacing the one before); returns once the hub has
+    /// applied it, so the next request the host sends meets it.
     pub fn fault(&self, f: Fault) {
-        let _ = self.ctl.send(Ctl::Fault(f));
+        let (done, applied) = mpsc::channel();
+        if self.ctl.send(Ctl::Fault(f, done)).is_ok() {
+            let _ = applied.recv();
+        }
     }
 }
 
@@ -423,34 +428,57 @@ impl Hub {
         }
     }
 
+    /// Applies one control message; false: the hub is to stop.
+    fn control(&mut self, c: Ctl, now: &AtomicU64) -> bool {
+        match c {
+            Ctl::Advance(ms, want, done) => {
+                self.catch_up(want);
+                self.relay.advance_ms(ms);
+                self.answer();
+                now.store(self.relay.now_ms(), Ordering::SeqCst);
+                let sent = want.and_then(|w| self.sent_on(w.host));
+                let _ = done.send(sent.unwrap_or(0));
+            }
+            Ctl::Fault(f, done) => {
+                if f == Fault::DropNow {
+                    self.close();
+                    self.fault = Fault::None;
+                } else {
+                    self.fault = f;
+                }
+                let _ = done.send(());
+            }
+            Ctl::Stop => return false,
+        }
+        true
+    }
+
+    /// Each round applies the control messages that came first, then looks
+    /// at the connection, then waits for the next message.
     fn serve(mut self, ctl: Receiver<Ctl>, now: Arc<AtomicU64>) {
         loop {
+            loop {
+                match ctl.try_recv() {
+                    Ok(c) => {
+                        if !self.control(c, &now) {
+                            return;
+                        }
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return,
+                }
+            }
             self.accept();
             self.read();
             now.store(self.relay.now_ms(), Ordering::SeqCst);
-            let mut next = ctl.recv_timeout(IDLE);
-            loop {
-                match next {
-                    Ok(Ctl::Advance(ms, want, done)) => {
-                        self.catch_up(want);
-                        self.relay.advance_ms(ms);
-                        self.answer();
-                        now.store(self.relay.now_ms(), Ordering::SeqCst);
-                        let sent = want.and_then(|w| self.sent_on(w.host));
-                        let _ = done.send(sent.unwrap_or(0));
+            match ctl.recv_timeout(IDLE) {
+                Ok(c) => {
+                    if !self.control(c, &now) {
+                        return;
                     }
-                    Ok(Ctl::Fault(Fault::DropNow)) => {
-                        self.close();
-                        self.fault = Fault::None;
-                    }
-                    Ok(Ctl::Fault(f)) => self.fault = f,
-                    Ok(Ctl::Stop) | Err(RecvTimeoutError::Disconnected) => return,
-                    Err(RecvTimeoutError::Timeout) => break,
                 }
-                next = ctl.try_recv().map_err(|e| match e {
-                    TryRecvError::Empty => RecvTimeoutError::Timeout,
-                    TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
-                });
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         }
     }

@@ -183,3 +183,22 @@ fn the_hub_closes_the_connection_when_it_resets() {
     block_on(h.reopen()).unwrap();
     block_on(h.status(Target::Local)).unwrap();
 }
+
+/// A fault holds from the request after [`TcpHub::fault`] returns: the
+/// next request never meets the hub as it was before.
+#[test]
+fn a_fault_holds_from_the_next_request() {
+    let hub = TcpHub::start(hub_and_seg).unwrap();
+    let mut h = tcp_host(&hub);
+    for i in 0..200 {
+        // Opens the session, so the HELLO after the fault is one request.
+        block_on(h.status(Target::Local)).unwrap();
+        // Lands the fault anywhere in the hub's wait between looks at the
+        // connection.
+        std::thread::sleep(Duration::from_micros(i * 7 % 400));
+        hub.fault(Fault::DropNow);
+        let r = block_on(h.hello(Target::Local));
+        assert!(matches!(r, Err(Error::Transport(_))), "{i}: {r:?}");
+        block_on(h.reopen()).unwrap();
+    }
+}

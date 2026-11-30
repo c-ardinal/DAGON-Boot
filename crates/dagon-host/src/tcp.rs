@@ -268,10 +268,11 @@ mod tests {
     }
 
     /// A link that does not wait to read still waits to write: a hub that
-    /// reads slowly gets every byte, and one that reads nothing fails the
-    /// write after the write wait, not at the first full buffer.
+    /// reads slowly gets every byte, not an error at the first full send
+    /// buffer. (How much a socket takes before it refuses differs by OS, so
+    /// the write wait running out is checked on a stand-in below.)
     #[test]
-    fn a_write_waits_for_a_slow_reader_up_to_its_wait() {
+    fn a_write_waits_for_a_slow_reader() {
         const NO_READ_WAIT: TcpWaits = TcpWaits {
             read: Duration::ZERO,
             write: Duration::from_millis(2_000),
@@ -294,17 +295,52 @@ mod tests {
         block_on(link.write(&big)).unwrap();
         assert_eq!(reader.join().unwrap(), big);
         assert!(link.is_connected());
+    }
 
-        let short = TcpWaits {
-            write: Duration::from_millis(200),
-            ..NO_READ_WAIT
+    /// A socket that takes `step` bytes per write after refusing `busy`
+    /// writes (WouldBlock, a full send buffer).
+    struct Busy {
+        busy: usize,
+        step: usize,
+        got: Vec<u8>,
+    }
+
+    impl Write for Busy {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            if self.busy > 0 {
+                self.busy -= 1;
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let n = b.len().min(self.step);
+            self.got.extend_from_slice(&b[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A full send buffer is waited out within the write wait, part writes
+    /// carrying on where they stopped; one that stays full ends the write
+    /// as timed out once the wait has passed, not at once.
+    #[test]
+    fn a_full_send_buffer_is_waited_out_within_the_write_wait() {
+        let mut w = Busy {
+            busy: 3,
+            step: 5,
+            got: Vec::new(),
         };
-        let mut link = TcpLink::open(&addr, short).unwrap();
-        let (_silent, _) = server.accept().unwrap();
+        write_within(&mut w, b"0123456789ab", Duration::from_secs(5)).unwrap();
+        assert_eq!(w.got, b"0123456789ab");
+
+        let mut full = Busy {
+            busy: usize::MAX,
+            step: 1,
+            got: Vec::new(),
+        };
         let start = Instant::now();
-        let e = block_on(link.write(&big)).unwrap_err();
+        let e = write_within(&mut full, b"x", Duration::from_millis(50)).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
-        assert!(start.elapsed() >= Duration::from_millis(200));
-        assert!(!link.is_connected());
+        assert!(start.elapsed() >= Duration::from_millis(50));
     }
 }

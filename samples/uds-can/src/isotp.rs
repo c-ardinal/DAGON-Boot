@@ -259,10 +259,9 @@ impl<const N: usize> IsoTp<N> {
         };
         match fc & 0x0F {
             flow::CONTINUE => {
+                // STmin also runs across flow controls: the time of the
+                // last consecutive frame is kept until the next message.
                 self.peer_st_min = st;
-                // The first consecutive frame after a flow control goes at
-                // once; STmin runs between consecutive frames.
-                self.tx_cf_us = None;
                 self.tx_state = TxState::Sending {
                     left: bs,
                     block: bs != 0,
@@ -288,6 +287,7 @@ impl<const N: usize> IsoTp<N> {
         self.tx_len = msg.len();
         self.tx_sent = 0;
         self.tx_sn = 1;
+        self.tx_cf_us = None;
         self.tx_state = TxState::First;
         self.tx_at_ms = now_ms;
         true
@@ -487,6 +487,26 @@ mod tests {
         assert_eq!(a.next_frame(99_999), None);
         assert_eq!(a.next_due_us(), None);
         assert!(a.tx_idle());
+    }
+
+    #[test]
+    fn the_stmin_gap_also_holds_across_flow_controls() {
+        let mut a = IsoTp::<64>::new(0, 0);
+        assert!(a.send(&[7; 20], 0));
+        assert_eq!(a.next_frame(0), Some([0x10, 20, 7, 7, 7, 7, 7, 7]));
+        // BS 1, STmin 5 ms: one consecutive frame per flow control.
+        a.on_frame(&[0x30, 1, 0x05], 0);
+        assert_eq!(a.next_frame(100), Some([0x21, 7, 7, 7, 7, 7, 7, 7]));
+        assert_eq!(a.next_frame(100), None, "the block is over");
+        a.on_frame(&[0x30, 1, 0x05], 0);
+        assert_eq!(a.next_frame(100), None, "the gap still runs");
+        assert_eq!(a.next_frame(5100), Some([0x22, 7, 7, 7, 7, 7, 7, 7]));
+        assert!(a.tx_idle());
+        // A new message starts without the old gap.
+        assert!(a.send(&[8; 20], 5100));
+        assert_eq!(a.next_frame(5100), Some([0x10, 20, 8, 8, 8, 8, 8, 8]));
+        a.on_frame(&[0x30, 0, 0x05], 5100);
+        assert_eq!(a.next_frame(5100), Some([0x21, 8, 8, 8, 8, 8, 8, 8]));
     }
 
     #[test]

@@ -130,6 +130,8 @@ pub fn dagon() -> App {
 | `BuildRunner` | `dagon_host::ports::BuildRunner` | `cargo build` | `build()`を実装します。`build()`はノードのイメージを1つビルドし、実行ファイルを返却します。 |
 | `CryptoProvider`、`Digest` | `dagon_format::CryptoProvider`、`dagon_format::Digest` | ソフトウェアのSHA-256とSHA-512（`dagon_format::Software`） | 2つのハッシュを実装し、`dagon_agent::Agent::with_crypto`と`dagon_ed25519::Ed25519Small::with_crypto`に指定します。 |
 | `DecisionPolicy` | `dagon_core::boot::DecisionPolicy` | 待機のスロットを確定済のスロットより優先し、最大`max_attempts`回試行 | `trial()`を実装し、`dagon_core::boot::decide_with`に指定します。 |
+| `UpdateProtocol` | `dagon_agent::UpdateProtocol` | DAGONのリンク（`dagon_agent::DagonWire`） | `decode()`、`refusal()`、`reply()`を実装し、`dagon_agent::Agent::with_ports`に指定します。プロトコルがデコードした全要求に、セッションがガードを適用します。 |
+| `Diagnostics` | `dagon_agent::Diagnostics` | なし（`dagon_agent::NoDiagnostics`） | 追加のVERSIONのフィールド番号を`VERSION_IDS`に列挙し、`version_field()`を実装して、`dagon_agent::Agent::with_ports`に指定します。DAGON自身のフィールドは変更不可能です。 |
 
 キーをHSM内に保持する署名器の例です。
 

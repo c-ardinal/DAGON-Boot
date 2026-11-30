@@ -163,7 +163,7 @@ pub const PORTS: &[Port] = &[
         Untrusted,
         "it cannot skip a guard: the session machine runs the guards, not the protocol",
         SANDBOXED,
-        Planned("dagon_agent::UpdateProtocol"),
+        Has(&["dagon_agent::UpdateProtocol"]),
     ),
     port(
         "ImageVerifier",
@@ -250,7 +250,7 @@ pub const PORTS: &[Port] = &[
         Untrusted,
         "",
         SANDBOXED,
-        Planned("dagon_agent::Diagnostics"),
+        Has(&["dagon_agent::Diagnostics"]),
     ),
     port(
         "Display",

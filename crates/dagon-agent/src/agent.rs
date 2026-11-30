@@ -1,4 +1,5 @@
-//! The DAGON wire protocol mapped onto the agent's machines.
+//! The update protocol's requests (the DAGON wire by default) mapped onto
+//! the agent's machines.
 
 use crate::Transition;
 use dagon_events::{Accept, Delay, Health, RebootRequest, Refused, TrialInfo, UpdateOffer};
@@ -11,15 +12,14 @@ use dagon_proto::payload::{
     PeerLog, SetPending, Show, SlotState, StatusResp, VersionResp, VersionSlots, XferBegin,
     XferChunk, IMAGE_HDR_LEN,
 };
-use dagon_proto::{
-    flags, frame_len, max_payload, split_status, Cmd, Frame, FrameError, Status, HEADER_LEN,
-};
+use dagon_proto::{field, table::version};
+use dagon_proto::{flags, frame_len, max_payload, split_status, Cmd, Frame, Status, HEADER_LEN};
 
 use crate::chain::AppChain;
 use crate::images::{ImageStore, ImageView};
 use crate::{
-    node, protocol, relay, requests, session, writer, AbortCause, Config, NameDigest, TrialPolicy,
-    Writer,
+    node, relay, requests, session, writer, AbortCause, Config, DagonWire, Decoded, Diagnostics,
+    NameDigest, NoDiagnostics, TrialPolicy, UpdateProtocol, Writer,
 };
 use core::marker::PhantomData;
 
@@ -33,7 +33,6 @@ const _: () = assert!(HelloResp::MAX_LEN <= StatusResp::MAX_LEN);
 const _: () = assert!(CapsResp::MAX_LEN <= StatusResp::MAX_LEN);
 /// The answer to a frame of another wire version: a status and one field.
 const REFUSAL_BUF: usize = frame_len(4);
-const BODY_AT: usize = HEADER_LEN + 1;
 const READ_CHUNK: usize = 256;
 const SLOT_A: u8 = 0;
 const SLOT_B: u8 = 1;
@@ -77,10 +76,23 @@ impl Requester {
 /// whose requests come over `L` links (one by default). The links are
 /// numbered from 0 by the node that serves them ([`Agent::handle_on`]).
 /// The body digest comes from `C` (DAGON's [`Software`] by default,
-/// another through [`Agent::with_crypto`]).
-pub struct Agent<S, X, V, W = writer::App, const L: usize = 1, C = Software> {
+/// another through [`Agent::with_crypto`]); extra diagnostics from `D`
+/// ([`NoDiagnostics`] by default) and the messages from `P` ([`DagonWire`]
+/// by default), others through [`Agent::with_ports`].
+pub struct Agent<
+    S,
+    X,
+    V,
+    W = writer::App,
+    const L: usize = 1,
+    C = Software,
+    D = NoDiagnostics,
+    P = DagonWire,
+> {
     cfg: Config,
     crypto: C,
+    diagnostics: D,
+    protocol: P,
     writer: PhantomData<W>,
     verifier: V,
     images: ImageStore<S>,
@@ -171,20 +183,60 @@ impl<
         C: CryptoProvider,
     > Agent<S, X, V, W, L, C>
 {
+    /// The session of writer `W` for a node served over `L` links, with
+    /// the body digest from `crypto`, DAGON's diagnostics and the DAGON
+    /// wire ([`Agent::with_ports`]).
+    pub fn with_crypto(cfg: Config, verifier: V, store: S, chain: X, crypto: C) -> Self {
+        Self::with_ports(
+            cfg,
+            verifier,
+            store,
+            chain,
+            crypto,
+            NoDiagnostics,
+            DagonWire,
+        )
+    }
+}
+
+impl<
+        S: SlotStore<Transition = Transition>,
+        X: AppChain,
+        V: SigVerifier,
+        W: Writer,
+        const L: usize,
+        C: CryptoProvider,
+        D: Diagnostics,
+        P: UpdateProtocol,
+    > Agent<S, X, V, W, L, C, D, P>
+{
     /// The session of writer `W` for a node served over `L` links, named
     /// by the type it is made for. DAGON's start: `app.starting`, then the slot store is opened
     /// (`app.store_opened`), and in the app's session the store makes its
     /// log room and the boot core's changes it shows are replayed
     /// (`app.trial_started`, `app.rolled_back`). `verifier` checks every
     /// image header under the node's key; HELLO reports its key id. The
-    /// body digest comes from `crypto`.
-    pub fn with_crypto(cfg: Config, verifier: V, store: S, mut chain: X, crypto: C) -> Self {
+    /// body digest comes from `crypto`, the values beyond DAGON's from
+    /// `diagnostics`, and the requests come and the answers go in the
+    /// messages of `protocol`.
+    pub fn with_ports(
+        cfg: Config,
+        verifier: V,
+        store: S,
+        mut chain: X,
+        crypto: C,
+        diagnostics: D,
+        protocol: P,
+    ) -> Self {
+        const { assert!(P::PAYLOAD_AT <= HEADER_LEN) };
         let mut node = node::Machine::new();
         let tag = NameDigest::of(NameDigest::TAG, &cfg.target_tag);
         noted(node.starting(&mut chain, tag, cfg.role, cfg.mode));
         let mut agent = Agent {
             verifier,
             crypto,
+            diagnostics,
+            protocol,
             writer: PhantomData,
             images: ImageStore::open(store, cfg.trial_attempts, W::APP),
             cfg,
@@ -306,15 +358,11 @@ impl<
         noted(self.node.link_down(&mut self.chain, link, addr));
     }
 
-    /// A frame arrived on link `via` (`app.request` when it is a DAGON
-    /// request, whoever answers it).
+    /// A message arrived on link `via` (`app.request` when the protocol
+    /// decodes a request from it, whoever answers it).
     pub fn request(&mut self, frame: &[u8], via: u8) {
-        let Ok((f, _)) = Frame::decode(frame, max_payload::USB) else {
-            return;
-        };
-        if f.flags & (flags::RESP | flags::EVENT) == 0 {
-            let p = protocol::DAGON;
-            noted(self.node.request(&mut self.chain, p, f.cmd, f.seq, via));
+        if let Decoded::Request { seq, cmd, .. } = self.protocol.decode(frame, max_payload::USB) {
+            noted(self.node.request(&mut self.chain, P::ID, cmd, seq, via));
         }
     }
 
@@ -435,56 +483,56 @@ impl<
         self.handle_on(0, request)
     }
 
-    /// Handles one request frame that came over the node's link `on` (0
-    /// to `L - 1`, as the node numbers the links it serves). `None`: not a
-    /// valid request (dropped silently), or not one of the links. A
-    /// request frame of another wire version is refused with an answer
-    /// (`dagon_proto::version_refusal`). A repeat of the previous seq and
-    /// cmd over the same link returns that link's previous reply without
-    /// executing again; the same seq and cmd over another link is another
-    /// requester's request.
+    /// Handles one request message that came over the node's link `on` (0
+    /// to `L - 1`, as the node numbers the links it serves), decoded and
+    /// answered by the protocol `P`. `None`: not a valid request (dropped
+    /// silently), or not one of the links. A message the protocol refuses
+    /// itself (with the DAGON wire, a request frame of another wire
+    /// version: `dagon_proto::version_refusal`) is answered with its
+    /// refusal. A repeat of the previous seq and cmd over the same link
+    /// returns that link's previous reply without executing again; the
+    /// same seq and cmd over another link is another requester's request.
     pub fn handle_on(&mut self, on: usize, request: &[u8]) -> Option<Reply<'_>> {
         if on >= L {
             return None;
         }
         self.on = on;
-        let frame = match Frame::decode(request, self.cfg.max_payload as usize) {
-            Ok((frame, _)) => frame,
-            Err(FrameError::BadVersion) => {
-                let n = dagon_proto::version_refusal(request, &mut self.refusal)?;
+        let max = self.cfg.max_payload as usize;
+        let (seq, cmd, payload) = match self.protocol.decode(request, max) {
+            Decoded::Request { seq, cmd, payload } => (seq, cmd, payload),
+            Decoded::Refused => {
+                let n = self.protocol.refusal(request, &mut self.refusal)?;
                 return Some(Reply {
                     frame: self.refusal.get(..n)?,
                     reboot: false,
                     reboot_delay_ms: 0,
                 });
             }
-            Err(_) => return None,
+            Decoded::Dropped => return None,
         };
-        if frame.flags & (flags::RESP | flags::EVENT) != 0 {
-            return None;
-        }
-        if self.links[on].last != Some((frame.seq, frame.cmd)) {
-            let handled = self.dispatch(frame.cmd, frame.payload);
+        if self.links[on].last != Some((seq, cmd)) {
+            let handled = self.dispatch(cmd, payload);
             let link = &mut self.links[on];
             let (len, reboot) = match handled {
                 Ok((body, reboot)) => {
-                    link.resp[HEADER_LEN] = Status::Ok as u8;
+                    link.resp[P::PAYLOAD_AT] = Status::Ok as u8;
                     (1 + body, reboot)
                 }
                 Err(s) => {
-                    let out = &mut link.resp[HEADER_LEN..];
-                    (payload::put_refusal(out, s, frame.cmd, frame.payload), None)
+                    let out = &mut link.resp[P::PAYLOAD_AT..];
+                    (payload::put_refusal(out, s, cmd, payload), None)
                 }
             };
-            link.resp_len =
-                dagon_proto::finish(&mut link.resp, flags::RESP, frame.seq, frame.cmd, len)
-                    .expect("response fits RESP_BUF");
+            link.resp_len = self
+                .protocol
+                .reply(seq, cmd, &mut link.resp, len)
+                .expect("response fits RESP_BUF");
             link.resp_reboot = reboot;
-            link.last = Some((frame.seq, frame.cmd));
+            link.last = Some((seq, cmd));
         }
         let link = &self.links[on];
         // Only a request served (or its repeat) keeps the transfer going.
-        self.xfer_kept = on == self.xfer_link && link.resp[HEADER_LEN] == Status::Ok as u8;
+        self.xfer_kept = on == self.xfer_link && link.resp[P::PAYLOAD_AT] == Status::Ok as u8;
         if self.xfer_kept {
             self.xfer_heard_us = self.now_us;
         }
@@ -561,7 +609,13 @@ impl<
         if asked.link.is_some() {
             return Err(Status::Arg);
         }
-        Ok((CapsResp::of(cmd).encode(self.body()).expect("fits"), None))
+        let mut caps = CapsResp::of(cmd);
+        if cmd == Cmd::Version {
+            for &id in D::VERSION_IDS.iter().filter(|id| **id < 32) {
+                caps.resp_fields = caps.resp_fields.with(id);
+            }
+        }
+        Ok((caps.encode(self.body()).expect("fits"), None))
     }
 
     /// SHOW to a node: touches no flash and no session, so it is safe
@@ -577,7 +631,7 @@ impl<
 
     /// Where the body of the reply to the request being handled goes.
     fn body(&mut self) -> &mut [u8] {
-        &mut self.links[self.on].resp[BODY_AT..]
+        &mut self.links[self.on].resp[P::PAYLOAD_AT + 1..]
     }
 
     /// Whether the request being handled came over the link the transfer
@@ -635,7 +689,10 @@ impl<
 
     /// VERSION's summary set: what this node runs, read from flash. A
     /// value it cannot read (a stage0 without its mark, no boot core
-    /// slots) is left out.
+    /// slots) is left out. Then the fields of [`Diagnostics::VERSION_IDS`]
+    /// the diagnostics answer, in the room the requester takes: never one
+    /// of DAGON's own numbers, nor one that means the same in every
+    /// command.
     fn version(&mut self) -> Handled {
         let core = self
             .images
@@ -656,7 +713,28 @@ impl<
             app_slots: Some(VersionSlots::of(&self.images.status())),
         };
         noted(self.requests.version_asked(&mut self.chain));
-        Ok((resp.encode(self.body()).expect("fits"), None))
+        let n = resp.encode(self.body()).expect("fits");
+        if D::VERSION_IDS.is_empty() {
+            return Ok((n, None));
+        }
+        Ok((self.diagnosed(n), None))
+    }
+
+    /// The VERSION body of `n` bytes with the fields the diagnostics
+    /// answer put in, within what the requester takes: its new length.
+    fn diagnosed(&mut self, mut n: usize) -> usize {
+        let taken = self.ceiling_on(self.on).bytes().saturating_sub(1);
+        let body = &mut self.links[self.on].resp[P::PAYLOAD_AT + 1..];
+        let end = body.len().min(taken);
+        let room = &mut body[..end];
+        let ours = |id: u8| version::RESP.iter().any(|f| f.num == u16::from(id));
+        for &id in D::VERSION_IDS {
+            if id < 32 && !ours(id) {
+                let field = |out: &mut [u8]| self.diagnostics.version_field(id, out);
+                n = field::insert_field(room, n, id, field).unwrap_or(n);
+            }
+        }
+        n
     }
 
     fn xfer_begin(&mut self, req: XferBegin) -> Handled {

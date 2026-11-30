@@ -16,7 +16,8 @@
 //!   this machine makes, so no persistent image state changes without its
 //!   transition and event.
 //! - [`session`]: the update session, driven by protocol-neutral triggers;
-//!   the DAGON wire protocol ([`Agent::handle`]) maps its requests onto them.
+//!   the update protocol ([`UpdateProtocol`], the DAGON wire by default)
+//!   maps its requests onto them ([`Agent::handle`]).
 //! - [`requests`]: what the agent answered or refused, and the decision
 //!   points it asked.
 //! - [`node`]: the node's start and its links, reported by the MCU
@@ -28,7 +29,8 @@
 //! Applications read the slots through [`Agent::images`] and confirm their
 //! own trial with [`Agent::confirm_own`]; extensions answer the decision
 //! points (`accept_update`, `allow_reboot_now`, `self_check`) through the
-//! chain. The slot store stays the agent's: the MCU package keeps the
+//! chain, and values beyond DAGON's own through [`Diagnostics`]. The slot
+//! store stays the agent's: the MCU package keeps the
 //! board's other resources (a flash reader, the watchdog) in handles of
 //! its own.
 #![no_std]
@@ -36,13 +38,17 @@
 
 mod agent;
 mod chain;
+mod diagnostics;
 mod images;
 pub mod snapshot;
 pub mod update_mode;
+mod wire;
 
 pub use agent::{reply_status, Agent, Reply, IDLE_TIMEOUT_MS};
 pub use chain::AppChain;
+pub use diagnostics::{Diagnostics, NoDiagnostics};
 pub use images::{ImageView, Transition};
+pub use wire::{DagonWire, Decoded, UpdateProtocol};
 
 use dagon_events::Compact;
 use dagon_format::header::{McuId, HEADER_SIZE};

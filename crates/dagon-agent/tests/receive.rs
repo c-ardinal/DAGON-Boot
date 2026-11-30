@@ -1253,3 +1253,237 @@ fn a_relays_work_is_published() {
         ]
     );
 }
+
+/// A test Diagnostics: answers VERSION's agent version (0x03) and records
+/// every number it is asked and the room it had.
+#[derive(Default, Clone)]
+struct Diag {
+    asked: Rc<RefCell<Vec<(u8, usize)>>>,
+}
+
+impl dagon_agent::Diagnostics for Diag {
+    // 0x0D is DAGON's own (WIRE) and 0x20 means the same in every
+    // command: neither is ever asked.
+    const VERSION_IDS: &'static [u8] = &[0x03, 0x05, 0x0D, 0x11, 0x20];
+
+    fn version_field(&mut self, id: u8, out: &mut [u8]) -> Option<usize> {
+        self.asked.borrow_mut().push((id, out.len()));
+        let value: &[u8] = match id {
+            0x03 => &[1, 2, 3],
+            // Longer than any room VERSION has under a 64-byte requester.
+            0x05 => &[0x55; 48],
+            _ => return None,
+        };
+        out.get_mut(..value.len())?.copy_from_slice(value);
+        Some(value.len())
+    }
+}
+
+/// The fields of a body whose keys and lengths are one byte each.
+fn tlvs(mut b: &[u8]) -> Vec<(u8, Vec<u8>)> {
+    let mut out = Vec::new();
+    while let [key, len, rest @ ..] = b {
+        let (v, next) = rest.split_at(usize::from(*len));
+        out.push((key >> 1, v.to_vec()));
+        b = next;
+    }
+    out
+}
+
+/// Sends `payload` as command `cmd` in a DAGON frame; status and body.
+fn ask<D: dagon_agent::Diagnostics>(
+    a: &mut Agent<
+        &'static RefCell<Mem>,
+        Chain,
+        Ed25519Compact,
+        dagon_agent::writer::App,
+        1,
+        dagon_format::Software,
+        D,
+    >,
+    seq: u8,
+    cmd: Cmd,
+    payload: &[u8],
+) -> (Status, Vec<u8>) {
+    let mut buf = vec![0u8; 300];
+    let n = Frame {
+        flags: 0,
+        seq,
+        cmd: cmd as u8,
+        payload,
+    }
+    .encode(&mut buf)
+    .unwrap();
+    let reply = a.handle(&buf[..n]).expect("reply");
+    let (f, _) = Frame::decode(reply.frame, 300).unwrap();
+    let (st, body) = split_status(f.payload).unwrap();
+    (st, body.to_vec())
+}
+
+/// The session asks its Diagnostics for the VERSION numbers it leaves
+/// out and sends their answers in number order after DAGON's own, which
+/// stay as the default sends them; CAPS of VERSION says them; a value
+/// past the room the requester takes is left out.
+#[test]
+fn a_diagnostics_answers_version_fields_beyond_dagons_own() {
+    let mem = || -> &'static RefCell<Mem> { Box::leak(Box::new(RefCell::new(Mem::new()))) };
+    let diag = Diag::default();
+    let mut a = Agent::with_ports(
+        config(),
+        verifier(),
+        mem(),
+        chain(Probe::default()),
+        dagon_format::Software,
+        diag.clone(),
+        dagon_agent::DagonWire,
+    );
+    let mut plain = Node::new(Probe::default());
+    let (st, ours, _) = plain.call(Cmd::Version, &[]);
+    assert_eq!(st, Status::Ok);
+    assert!(
+        tlvs(&ours).iter().all(|(id, _)| *id != 0x03),
+        "the default answers nothing beyond DAGON's"
+    );
+
+    let (st, body) = ask(&mut a, 1, Cmd::Version, &[]);
+    assert_eq!(st, Status::Ok);
+    let asked: Vec<u8> = diag.asked.borrow().iter().map(|(id, _)| *id).collect();
+    assert_eq!(
+        asked,
+        [0x03, 0x05, 0x11],
+        "never DAGON's own nor a common one"
+    );
+    let fields = tlvs(&body);
+    let ids: Vec<u8> = fields.iter().map(|(id, _)| *id).collect();
+    assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
+    assert!(fields.contains(&(0x03, vec![1, 2, 3])));
+    assert!(fields.contains(&(0x05, vec![0x55; 48])));
+    assert_eq!(VersionResp::parse(&body), VersionResp::parse(&ours));
+
+    let mut req = [0u8; 8];
+    let n = CapsReq {
+        cmd: Cmd::Version as u8,
+        link: None,
+    }
+    .encode(&mut req)
+    .unwrap();
+    let (st, caps) = ask(&mut a, 2, Cmd::Caps, &req[..n]);
+    assert_eq!(st, Status::Ok);
+    let caps = CapsResp::parse(&caps).unwrap();
+    assert!(caps.resp_fields.has(0x03) && caps.resp_fields.has(0x11));
+    assert!(caps.resp_fields.has(0x0D), "DAGON's own stay");
+    assert!(!caps.resp_fields.has(0x20), "never a common one");
+
+    // A requester that takes 64 bytes: the long value has no room.
+    let hello = HelloReq {
+        proto_ver: u32::from(dagon_proto::PROTO_VERSION),
+        max_payload: max_payload::SMALLEST as u16,
+    };
+    let n = hello.encode(&mut req).unwrap();
+    assert_eq!(ask(&mut a, 3, Cmd::Hello, &req[..n]).0, Status::Ok);
+    diag.asked.borrow_mut().clear();
+    let (st, body) = ask(&mut a, 4, Cmd::Version, &[]);
+    assert_eq!(st, Status::Ok);
+    assert!(body.len() < max_payload::SMALLEST);
+    let fields = tlvs(&body);
+    assert!(fields.contains(&(0x03, vec![1, 2, 3])));
+    assert!(fields.iter().all(|(id, _)| *id != 0x05), "no room");
+    let room = diag.asked.borrow()[0].1;
+    assert_eq!(room, max_payload::SMALLEST - 1 - ours.len() - 2);
+}
+
+/// A protocol of its own: `seq`, `cmd`, then the payload, and the answer
+/// the same way; a message starting 0xFF is refused with 0xEE.
+#[derive(Default, Clone)]
+struct Bare {
+    decoded: Rc<RefCell<usize>>,
+    replied: Rc<RefCell<usize>>,
+}
+
+impl dagon_agent::UpdateProtocol for Bare {
+    const ID: u8 = 0x80;
+    const PAYLOAD_AT: usize = 2;
+
+    fn decode<'a>(&mut self, m: &'a [u8], max_payload: usize) -> dagon_agent::Decoded<'a> {
+        *self.decoded.borrow_mut() += 1;
+        match m {
+            [0xFF, ..] => dagon_agent::Decoded::Refused,
+            [seq, cmd, payload @ ..] if payload.len() <= max_payload => {
+                dagon_agent::Decoded::Request {
+                    seq: *seq,
+                    cmd: *cmd,
+                    payload,
+                }
+            }
+            _ => dagon_agent::Decoded::Dropped,
+        }
+    }
+
+    fn refusal(&mut self, _: &[u8], out: &mut [u8]) -> Option<usize> {
+        *out.first_mut()? = 0xEE;
+        Some(1)
+    }
+
+    fn reply(&mut self, seq: u8, cmd: u8, out: &mut [u8], len: usize) -> Option<usize> {
+        *self.replied.borrow_mut() += 1;
+        let [s, c, ..] = out else { return None };
+        (*s, *c) = (seq, cmd);
+        Some(2 + len)
+    }
+}
+
+type BareAgent = Agent<
+    &'static RefCell<Mem>,
+    Chain,
+    Ed25519Compact,
+    dagon_agent::writer::App,
+    1,
+    dagon_format::Software,
+    dagon_agent::NoDiagnostics,
+    Bare,
+>;
+
+/// Requests come and answers go in the messages of the session's
+/// protocol, and the session's guards run on them as on the DAGON wire's.
+#[test]
+fn another_protocol_carries_the_requests_and_the_guards_still_run() {
+    let probe = Probe::default();
+    let bare = Bare::default();
+    let mut a: BareAgent = Agent::with_ports(
+        config(),
+        verifier(),
+        &*Box::leak(Box::new(RefCell::new(Mem::new()))),
+        chain(probe.clone()),
+        dagon_format::Software,
+        dagon_agent::NoDiagnostics,
+        bare.clone(),
+    );
+    let msg = |a: &mut BareAgent, m: &[u8]| a.handle(m).map(|r| r.frame.to_vec());
+    let st = msg(&mut a, &[7, Cmd::Status as u8]).unwrap();
+    assert_eq!(st[..3], [7, Cmd::Status as u8, Status::Ok as u8]);
+    assert_eq!(StatusResp::parse(&st[3..]).unwrap().active, 0);
+
+    // Slot A runs: the session refuses it, whatever protocol asks.
+    let mut b = [0u8; 32];
+    let n = XferBegin {
+        target: target::APP,
+        slot: 0,
+        total_len: 600,
+        hdr_len: 512,
+    }
+    .encode(&mut b)
+    .unwrap();
+    let begin = [&[8, Cmd::XferBegin as u8], &b[..n]].concat();
+    let r = msg(&mut a, &begin).unwrap();
+    assert_eq!(r[..3], [8, Cmd::XferBegin as u8, Status::State as u8]);
+    assert!(probe.seen.borrow().offers.is_empty(), "never offered");
+
+    // A repeat is answered from the reply kept, without a new one.
+    let replies = *bare.replied.borrow();
+    assert_eq!(msg(&mut a, &begin).unwrap(), r);
+    assert_eq!(*bare.replied.borrow(), replies);
+
+    assert_eq!(msg(&mut a, &[0xFF, 1]), Some(vec![0xEE]), "its refusal");
+    assert_eq!(msg(&mut a, &[1]), None, "dropped");
+    assert!(*bare.decoded.borrow() >= 5);
+}

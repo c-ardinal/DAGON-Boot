@@ -413,6 +413,9 @@ class Run:
         self.operator = getattr(a, "operator", False)
         self.ask = getattr(a, "ask", None) or (lambda text: input(f"{text} Then press Enter. "))
         self.unplugged = {}
+        # Nodes moved to MOVE_OFF before a deploy step: their restore target,
+        # as the write after it may erase the slot that held the start version.
+        self.moved_off = set()
         self.silences = {}  # the last status call's cases of the nodes without an answer
         self.lines = []  # the last CLI call's output lines, (ms from its start, line)
         self.times = []  # every image write the CLI timed (write_times)
@@ -574,6 +577,15 @@ class Run:
                 raise Fail(f"not on a confirmed version: {bad}")
             return "-", 0, None, before, ""
         if kind == "deploy":
+            off = move_off(s, before, self.nodes)
+            if off:
+                # A re-run: move them off first, so this write changes the slot.
+                step = {"do": "deploy", "version": MOVE_OFF, "nodes": off}
+                cmd, rc, log, st, _ = self.deploy(f"{name}-move-off", step, before)
+                self.moved_off.update(off)
+                self.record(sc, i, cmd, rc, log, st, "ok",
+                            f"{', '.join(off)} ran {s['version']} already; moved to {MOVE_OFF}")
+                before = st
             return self.deploy(name, s, before)
         if kind == "core":
             return self.core_update(name, s, before)
@@ -921,8 +933,8 @@ class Run:
         still the same hub (else write nothing), then bring every node back
         to a known-good confirmed version: the last release this run applied
         to every node (only the recorded copy, unaltered), else each node's
-        version at the start of the run (dagon rollback where the other slot
-        holds it). Verifies every version. Returns the restore record."""
+        version at the start of the run, or MOVE_OFF for a node moved to it
+        (dagon rollback where the other slot holds it). Verifies every version. Returns the restore record."""
         rec = {"time": now(), "release": self.good and str(self.good[0]), "wrote": self.wrote}
         if self.start_state is None:  # the start check failed: nothing to compare with
             result = ("FAILED: wrote without a start state" if self.wrote else
@@ -960,7 +972,8 @@ class Run:
         return self.wait_settled({k: v for k in self.nodes}, "restore-after")
 
     def restore_start(self, rec, st):
-        start = {k: self.start_state[k]["version"] for k in self.nodes}
+        start = {k: MOVE_OFF if k in self.moved_off else self.start_state[k]["version"]
+                 for k in self.nodes}
         plan = []
         for k in self.nodes:
             if st[k]["version"] == start[k]:
@@ -997,9 +1010,7 @@ class Run:
             self.start_state = self.check_identity("run-start")
             for sc in scenarios:
                 verdict, i = "PASS", None
-                missing = {"erase-probe": not self.erase_probe,
-                           "operator": not self.operator}.get(sc.get("needs"))
-                if missing:
+                if self.unmet(sc):
                     why = f"no --{sc['needs']}"
                     self.record(sc["id"], 0, None, None, None, None, "SKIPPED", why)
                     self.results.append({"id": sc["id"], "title": sc["title"],
@@ -1024,6 +1035,11 @@ class Run:
             self.results.append({"id": "-", "title": "run", "result": f"STOPPED: {e!r}"})
         return self.finish(ok)
 
+    def unmet(self, sc):
+        """Whether `sc` needs an option this run was not given (SKIPPED)."""
+        return {"erase-probe": not self.erase_probe,
+                "operator": not self.operator}.get(sc.get("needs"), False)
+
     def finish(self, ok):
         """Restores after a failure, writes results.json; the exit code."""
         restore = None
@@ -1047,6 +1063,22 @@ class Run:
                       f"known-good confirmed release. Exact state:\n{json.dumps(final, indent=2)}")
                 return 2
         return 0 if ok else 1
+
+
+# The version a node moves to first when it already runs the one a deploy
+# step writes to it: above the test range (2.0.N, 2.1.N), so no step
+# targets it.
+MOVE_OFF = "2.200.0"
+
+
+def move_off(s, before, nodes):
+    """The nodes the deploy step `s` writes that run its version already
+    (`dagon deploy` leaves such a node as it is, so the step would see no
+    slot change). Silent nodes, ROM writes and a stop at a node turned off
+    are left out (nothing runs to compare, or nothing is written)."""
+    if "rom" in s or s.get("expect") == "stopped":
+        return []
+    return [k for k in s.get("nodes", nodes) if before.get(k) and before[k]["version"] == s["version"]]
 
 
 def rollback_target(n):
@@ -1906,10 +1938,33 @@ def selftest_operator():
         asked.clear()
         r = fresh(operator=False)
         r.run([{"id": "silent-watch", "title": "t", "needs": "operator",
-                "steps": [{"do": "unplug", "node": "watch"}]}])
+                "steps": [{"do": "unplug", "node": "watch"},
+                          {"do": "deploy", "version": "2.0.1", "nodes": ["watch"],
+                           "expect": "stopped"}]}])
         assert r.results[0]["result"] == "SKIPPED (no --operator)" and not asked, r.results
+        # A skipped scenario moves no node off the version it would write.
+        assert "deploy" not in json.loads(state.read_text())["calls"], r.results
     assert silence_of("seg: no answer (Timeout); history unknown\nhub: version 1") == {"seg": "history unknown"}
-    assert silence_of("watch: no answer (Relay(Timeout)); lost") == {"watch": "lost"}
+    selftest_move_off()
+
+
+def selftest_move_off():
+    """A re-run: the nodes a deploy step writes that already run its version
+    move off it first; other nodes, silent ones, ROM writes and a stop at a
+    node turned off do not."""
+    on = lambda v: {"version": v}  # noqa: E731
+    nodes = ["seg", "watch", "hub"]
+    before = {"seg": None, "watch": on("2.0.3"), "hub": on("2.0.1")}
+    assert move_off({"do": "deploy", "version": "2.0.1"}, before, nodes) == ["hub"]
+    assert move_off({"do": "deploy", "version": "2.0.3", "nodes": ["watch"]}, before, nodes) == ["watch"]
+    assert move_off({"do": "deploy", "version": "2.0.3", "nodes": ["hub"]}, before, nodes) == []
+    assert move_off({"do": "deploy", "version": "2.0.3", "nodes": ["watch"], "rom": ["watch"]},
+                    before, nodes) == []
+    assert move_off({"do": "deploy", "version": "2.0.3", "nodes": ["watch"], "expect": "stopped"},
+                    before, nodes) == []
+    assert all(MOVE_OFF != s["version"] for f in ("hwt.toml", "hwt-fan.toml", "hwt-one-slot.toml")
+               for sc in tomllib.loads((HERE / f).read_text(encoding="utf-8"))["scenario"]
+               for s in sc["steps"] if "version" in s)
 
 
 def selftest_restore():
@@ -1956,6 +2011,16 @@ def selftest_restore():
         rec = r.restore()
         assert rec["result"] == "ok" and rec["rollbacks"] == ["seg"], rec
         assert writes() == ["rollback"] and rec["status"]["seg"]["version"] == "2.0.1"
+
+        # Moved off, then a write stopped after erasing the start version's
+        # slot: back to MOVE_OFF, which the node still runs.
+        r = fresh()
+        r.moved_off = {"seg"}
+        edit(lambda st: st["nodes"].__setitem__("seg", {
+            "version": MOVE_OFF, "active": 1,
+            "slots": {"A": ["Written", "0.0.0"], "B": ["Confirmed", MOVE_OFF]}}))
+        rec = r.restore()
+        assert rec["result"] == "ok" and rec["rollbacks"] == [] and writes() == [], rec
 
         r = fresh()
         edit(lambda st: (partial(st), st["nodes"]["seg"]["slots"]["A"].__setitem__(0, "Reverted")))

@@ -257,7 +257,10 @@ flag = { unverified = "register" }
 # 2 s). The masking budget of DAGON's own code is to be measured on the
 # board.
 [execution]
-masked_max_us = "unmeasured"
+# Twice the longest interrupt mask measured on the board (NUCLEO-F401RE:
+# 181 us, 799 spans timed; samples/hardware-test/measure.py masked-time,
+# GitHub issue 118).
+masked_max_us = 362
 # The longest one request that erases nothing keeps the providing task
 # (the digest over a full slot in XFER_END or SET_PENDING) is to be
 # measured on the board

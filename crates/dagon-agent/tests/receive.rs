@@ -1392,6 +1392,39 @@ fn a_diagnostics_answers_version_fields_beyond_dagons_own() {
     assert_eq!(room, max_payload::SMALLEST - 1 - ours.len() - 2);
 }
 
+/// A test Diagnostics that fills all the room it is given.
+#[derive(Default, Clone)]
+struct Greedy;
+
+impl dagon_agent::Diagnostics for Greedy {
+    const VERSION_IDS: &'static [u8] = &[0x05];
+
+    fn version_field(&mut self, _: u8, out: &mut [u8]) -> Option<usize> {
+        out.fill(0x5A);
+        Some(out.len())
+    }
+}
+
+/// An answer that takes all its room still leaves the frame's own bytes:
+/// VERSION is answered, not a panic, under the widest requester.
+#[test]
+fn a_diagnostics_filling_its_room_leaves_the_frame_room() {
+    let mem: &'static RefCell<Mem> = Box::leak(Box::new(RefCell::new(Mem::new())));
+    let mut a = Agent::with_ports(
+        config(),
+        verifier(),
+        mem,
+        chain(Probe::default()),
+        dagon_format::Software,
+        Greedy,
+        dagon_agent::DagonWire,
+    );
+    let (st, body) = ask(&mut a, 1, Cmd::Version, &[]);
+    assert_eq!(st, Status::Ok);
+    let filled = tlvs(&body).into_iter().find(|(id, _)| *id == 0x05);
+    assert!(filled.is_some_and(|(_, v)| !v.is_empty()), "{body:?}");
+}
+
 /// A protocol of its own: `seq`, `cmd`, then the payload, and the answer
 /// the same way; a message starting 0xFF is refused with 0xEE.
 #[derive(Default, Clone)]

@@ -724,8 +724,10 @@ impl<
     /// answer put in, within what the requester takes: its new length.
     fn diagnosed(&mut self, mut n: usize) -> usize {
         let taken = self.ceiling_on(self.on).bytes().saturating_sub(1);
+        // The buffer past the status less the frame's own bytes after it.
+        let framed = RESP_BUF - frame_len(1);
         let body = &mut self.links[self.on].resp[P::PAYLOAD_AT + 1..];
-        let end = body.len().min(taken);
+        let end = body.len().min(taken).min(framed);
         let room = &mut body[..end];
         let ours = |id: u8| version::RESP.iter().any(|f| f.num == u16::from(id));
         for &id in D::VERSION_IDS {

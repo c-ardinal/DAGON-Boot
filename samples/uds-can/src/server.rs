@@ -147,9 +147,18 @@ impl<const N: usize> UdsServer<N> {
         None
     }
 
-    /// The next frame for the response ID.
-    pub fn next_frame(&mut self) -> Option<Frame> {
-        self.link.next_frame()
+    /// The next frame for the response ID at `now_us` (microseconds): a
+    /// consecutive frame leaves only once the STmin the tester asked for
+    /// has passed since the last one ([`UdsServer::next_due_us`]).
+    pub fn next_frame(&mut self, now_us: u64) -> Option<Frame> {
+        self.link.next_frame(now_us)
+    }
+
+    /// When the next frame of the response may leave, when one waits for
+    /// the STmin the tester asked for (microseconds); the caller polls
+    /// [`UdsServer::next_frame`] again then.
+    pub fn next_due_us(&self) -> Option<u64> {
+        self.link.next_due_us()
     }
 
     /// The reboot the session asked for, once its response has left: the

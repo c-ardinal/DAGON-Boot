@@ -270,8 +270,20 @@ impl Ecu {
             return Vec::new();
         }
         let mut out = Vec::new();
+        let now_us = now * 1_000;
+        while let Some(f) = self.server.next_frame(now_us) {
+            out.push(f);
+        }
+        // The session's clock runs as the board's does: its idle timeout
+        // is DAGON's (`Agent::tick`), and a transfer is kept from when the
+        // reply left (`Agent::reply_left`).
+        let left = self.server.next_due_us().is_none() && !out.is_empty();
         match (&mut self.app, &mut self.core) {
             (Some(a), _) => {
+                if left {
+                    a.reply_left(now_us);
+                }
+                a.tick(now_us);
                 self.server.tick(now, a);
                 if let Some(ms) = self.server.take_reboot() {
                     a.before_reboot();
@@ -279,6 +291,10 @@ impl Ecu {
                 }
             }
             (_, Some(c)) => {
+                if left {
+                    c.reply_left(now_us);
+                }
+                c.tick(now_us);
                 self.server.tick(now, c);
                 if let Some(ms) = self.server.take_reboot() {
                     c.before_reboot();
@@ -286,9 +302,6 @@ impl Ecu {
                 }
             }
             _ => {}
-        }
-        while let Some(f) = self.server.next_frame() {
-            out.push(f);
         }
         if self.reset_at.is_some_and(|at| now >= at) {
             self.reset();
@@ -315,6 +328,10 @@ struct Bench {
     /// Tester frames sent so far, and the one the bus loses.
     sent: usize,
     lose: Option<usize>,
+    /// Every frame the tester received, with its time (ms).
+    heard: Vec<(u64, Frame)>,
+    /// A pause before each TransferData (ms).
+    pause: u64,
 }
 
 impl Bench {
@@ -325,6 +342,8 @@ impl Bench {
             now: 0,
             sent: 0,
             lose: None,
+            heard: Vec::new(),
+            pause: 0,
         }
     }
 
@@ -335,7 +354,7 @@ impl Bench {
         while idle < 50 {
             self.now += 1;
             let mut moved = false;
-            if let Some(f) = self.tester.next_frame() {
+            if let Some(f) = self.tester.next_frame(self.now * 1_000) {
                 moved = true;
                 self.sent += 1;
                 if self.lose != Some(self.sent) {
@@ -344,6 +363,7 @@ impl Bench {
             }
             for f in self.ecu.poll(self.now) {
                 moved = true;
+                self.heard.push((self.now, f));
                 if let Rx::Message(m) = self.tester.on_frame(&f, self.now) {
                     return Some(m.to_vec());
                 }
@@ -381,6 +401,7 @@ impl Bench {
         let mut counter = 0u8;
         for chunk in img.chunks(block) {
             counter = counter.wrapping_add(1);
+            self.wait(self.pause);
             let pdu = [&[sid::TRANSFER_DATA, counter][..], chunk].concat();
             let r = self.ask(&pdu).ok_or_else(Vec::new)?;
             if r != [0x76, counter] {
@@ -837,4 +858,48 @@ fn a_header_whose_size_is_not_the_one_declared_ends_the_download() {
     // RequestDownload declares a shorter image than its header's payload.
     let img = image(slot::B, 3000);
     a_terminal_header_refusal_ends_the_download(&img, img.len() - 100, nrc::OUT_OF_RANGE);
+}
+
+/// A slow tester: a TransferData every 4 s, so the whole download takes
+/// far longer than DAGON's idle timeout. Each block served keeps the
+/// session's transfer (`Agent::tick` runs all the while), so the update
+/// ends as one written at full speed.
+#[test]
+fn a_download_slower_than_the_idle_timeout_completes() {
+    let mut b = Bench::new();
+    let img = image(slot::B, 3000);
+    b.pause = 4000;
+    let start = b.now;
+    b.update(&img, slot::B);
+    assert!(b.now - start > 4 * u64::from(dagon_agent::IDLE_TIMEOUT_MS));
+    assert_eq!(b.ecu.run, Run::App(slot::B));
+    assert_eq!(b.read(did::APP_SOFTWARE), V1_1_0);
+}
+
+/// A tester that asks for STmin 5 ms in its flow control: the node keeps
+/// at least that between the consecutive frames of a long response.
+#[test]
+fn the_node_keeps_the_stmin_the_tester_asks_for() {
+    let mut b = Bench::new();
+    b.tester = IsoTp::new(0, 5);
+    let img = image(slot::B, 1000);
+    b.programming();
+    let r = b.request_download(slot::B, img.len());
+    let block = usize::from(u16::from_be_bytes([r[2], r[3]])) - 2;
+    b.transfer(&img, block).unwrap();
+    b.heard.clear();
+    // RequestTransferExit's response: 33 bytes, a first frame and four
+    // consecutive frames.
+    let r = b.ask(&[sid::TRANSFER_EXIT]).unwrap();
+    assert_eq!(r[1..], sha256(&img[512..]));
+    let cf: Vec<u64> = b
+        .heard
+        .iter()
+        .filter(|(_, f)| f[0] >> 4 == 2)
+        .map(|(t, _)| *t)
+        .collect();
+    assert_eq!(cf.len(), 4);
+    for pair in cf.windows(2) {
+        assert!(pair[1] - pair[0] >= 5, "{cf:?}");
+    }
 }

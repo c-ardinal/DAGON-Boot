@@ -120,6 +120,8 @@ pub struct IsoTp<const N: usize> {
     tx_state: TxState,
     /// When the message being sent was handed over.
     tx_at_ms: u64,
+    /// When the last consecutive frame left (microseconds).
+    tx_cf_us: Option<u64>,
     /// The peer's STmin from its last flow control.
     peer_st_min: u8,
     /// The flow control this end sends: its block size and STmin.
@@ -142,6 +144,7 @@ impl<const N: usize> IsoTp<N> {
             tx_sn: 0,
             tx_state: TxState::Idle,
             tx_at_ms: 0,
+            tx_cf_us: None,
             peer_st_min: 0,
             block_size,
             st_min,
@@ -257,6 +260,9 @@ impl<const N: usize> IsoTp<N> {
         match fc & 0x0F {
             flow::CONTINUE => {
                 self.peer_st_min = st;
+                // The first consecutive frame after a flow control goes at
+                // once; STmin runs between consecutive frames.
+                self.tx_cf_us = None;
                 self.tx_state = TxState::Sending {
                     left: bs,
                     block: bs != 0,
@@ -298,11 +304,22 @@ impl<const N: usize> IsoTp<N> {
         st_min_us(self.peer_st_min)
     }
 
-    /// The next frame to put on the bus, if any: a flow control first,
-    /// then the message being sent, as far as the peer's flow control
-    /// lets it. The caller keeps [`IsoTp::peer_gap_us`] between
-    /// consecutive frames.
-    pub fn next_frame(&mut self) -> Option<Frame> {
+    /// When the next consecutive frame may leave (microseconds): the
+    /// last one's time plus [`IsoTp::peer_gap_us`]; `None` when no
+    /// consecutive frame is waiting for its gap.
+    pub fn next_due_us(&self) -> Option<u64> {
+        match (self.tx_state, self.tx_cf_us) {
+            (TxState::Sending { .. }, Some(at)) => Some(at + u64::from(self.peer_gap_us())),
+            _ => None,
+        }
+    }
+
+    /// The next frame to put on the bus at `now_us` (microseconds), if
+    /// any: a flow control first, then the message being sent, as far as
+    /// the peer's flow control lets it. A consecutive frame waits until
+    /// [`IsoTp::peer_gap_us`] has passed since the last one
+    /// ([`IsoTp::next_due_us`]).
+    pub fn next_frame(&mut self, now_us: u64) -> Option<Frame> {
         if let Some(f) = self.flow_out.take() {
             return Some(f);
         }
@@ -324,6 +341,10 @@ impl<const N: usize> IsoTp<N> {
         let TxState::Sending { left, block } = self.tx_state else {
             return None;
         };
+        if self.next_due_us().is_some_and(|due| now_us < due) {
+            return None;
+        }
+        self.tx_cf_us = Some(now_us);
         let n = (len - self.tx_sent).min(CAN_DL - 1);
         let f = frame(
             &[pci::CONSECUTIVE << 4 | self.tx_sn],
@@ -399,13 +420,13 @@ mod tests {
         assert!(a.send(msg, 0));
         for _ in 0..1000 {
             let mut moved = false;
-            if let Some(f) = a.next_frame() {
+            if let Some(f) = a.next_frame(0) {
                 moved = true;
                 if let Rx::Message(m) = b.on_frame(&f, 0) {
                     return Some(m.to_vec());
                 }
             }
-            if let Some(f) = b.next_frame() {
+            if let Some(f) = b.next_frame(0) {
                 moved = true;
                 a.on_frame(&f, 0);
             }
@@ -421,10 +442,10 @@ mod tests {
         let mut a = IsoTp::<64>::new(0, 0);
         assert!(a.send(&[0x22, 0xF1, 0x89], 0));
         assert_eq!(
-            a.next_frame(),
+            a.next_frame(0),
             Some([0x03, 0x22, 0xF1, 0x89, PAD, PAD, PAD, PAD])
         );
-        assert_eq!(a.next_frame(), None);
+        assert_eq!(a.next_frame(0), None);
         assert!(a.tx_idle());
     }
 
@@ -454,13 +475,17 @@ mod tests {
     fn the_first_frame_carries_the_length_and_waits_for_flow_control() {
         let mut a = IsoTp::<64>::new(0, 0);
         assert!(a.send(&[7; 20], 0));
-        assert_eq!(a.next_frame(), Some([0x10, 20, 7, 7, 7, 7, 7, 7]));
-        assert_eq!(a.next_frame(), None, "no flow control yet");
+        assert_eq!(a.next_frame(0), Some([0x10, 20, 7, 7, 7, 7, 7, 7]));
+        assert_eq!(a.next_frame(0), None, "no flow control yet");
         a.on_frame(&[0x30, 0, 0x05], 0);
-        assert_eq!(a.next_frame(), Some([0x21, 7, 7, 7, 7, 7, 7, 7]));
+        assert_eq!(a.next_frame(100), Some([0x21, 7, 7, 7, 7, 7, 7, 7]));
         assert_eq!(a.peer_gap_us(), 5000);
-        assert_eq!(a.next_frame(), Some([0x22, 7, 7, 7, 7, 7, 7, 7]));
-        assert_eq!(a.next_frame(), None);
+        // STmin 5 ms: the next consecutive frame waits for its gap.
+        assert_eq!(a.next_due_us(), Some(5100));
+        assert_eq!(a.next_frame(5099), None);
+        assert_eq!(a.next_frame(5100), Some([0x22, 7, 7, 7, 7, 7, 7, 7]));
+        assert_eq!(a.next_frame(99_999), None);
+        assert_eq!(a.next_due_us(), None);
         assert!(a.tx_idle());
     }
 
@@ -468,7 +493,7 @@ mod tests {
     fn a_lost_consecutive_frame_drops_the_message() {
         let mut b = IsoTp::<64>::new(0, 0);
         assert_eq!(b.on_frame(&[0x10, 20, 1, 2, 3, 4, 5, 6], 0), Rx::Nothing);
-        assert_eq!(b.next_frame(), Some([0x30, 0, 0, PAD, PAD, PAD, PAD, PAD]));
+        assert_eq!(b.next_frame(0), Some([0x30, 0, 0, PAD, PAD, PAD, PAD, PAD]));
         // SN 1 lost: SN 2 arrives.
         assert_eq!(
             b.on_frame(&[0x22, 0, 0, 0, 0, 0, 0, 0], 0),
@@ -483,13 +508,13 @@ mod tests {
         let mut a = IsoTp::<512>::new(0, 0);
         let mut b = IsoTp::<16>::new(0, 0);
         assert!(a.send(&[1; 100], 0));
-        let ff = a.next_frame().unwrap();
+        let ff = a.next_frame(0).unwrap();
         assert_eq!(b.on_frame(&ff, 0), Rx::Dropped(Fault::Overflow));
-        let fc = b.next_frame().unwrap();
+        let fc = b.next_frame(0).unwrap();
         assert_eq!(fc[0], 0x32);
         a.on_frame(&fc, 0);
         assert!(a.tx_idle(), "the sender gives up");
-        assert_eq!(a.next_frame(), None);
+        assert_eq!(a.next_frame(0), None);
     }
 
     #[test]
@@ -502,7 +527,7 @@ mod tests {
 
         let mut a = IsoTp::<64>::new(0, 0);
         a.send(&[0; 20], 0);
-        a.next_frame();
+        a.next_frame(0);
         assert_eq!(a.tick(N_TIMEOUT_MS), Some(Fault::Timeout));
         assert!(a.tx_idle());
     }
@@ -511,7 +536,7 @@ mod tests {
     fn waits_are_taken_up_to_a_limit() {
         let mut a = IsoTp::<64>::new(0, 0);
         a.send(&[0; 20], 0);
-        a.next_frame();
+        a.next_frame(0);
         for _ in 0..MAX_WAITS - 1 {
             a.on_frame(&[0x31, 0, 0], 0);
             assert!(!a.tx_idle());

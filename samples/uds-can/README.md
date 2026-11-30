@@ -31,6 +31,15 @@ A board that took it would have to provide what the sample leaves out
 
 The library is `no_std` and has no unsafe code.
 
+The task that serves the link gives the server its clock:
+
+- `UdsServer::next_frame(now_us)` holds a consecutive frame back until the
+  STmin the tester's flow control asked for has passed since the last one.
+  `UdsServer::next_due_us` says when to poll again.
+- The session keeps DAGON's own idle timeout: the task calls `Agent::tick`
+  at every wake and `Agent::reply_left` once a response has left, as on
+  DAGON's wire. `tests/sim.rs` drives both.
+
 ## UDS to DAGON
 
 | UDS request | DAGON | Positive response |
@@ -122,6 +131,9 @@ simulated bus. It covers:
   and the tester writes the image anew;
 - an unhealthy trial: the confirm is refused and the image rolls back;
 - a write through the boot core's update mode (ECUReset 0x60).
+- a slow tester (a block every 4 s), whose download outlasts DAGON's idle
+  timeout and still completes;
+- the STmin a tester asks for, kept between consecutive frames.
 
 dagon-sim's boot decision runs no boot extensions, so in `tests/sim.rs` the
 harness writes the boot note as the hook would. `tests/boot_trace.rs` runs
@@ -138,5 +150,3 @@ the hook itself on DAGON's real boot core.
 - The CAN interrupt side. On a board the receive interrupt only copies each
   frame into a queue, and one task runs the codec, the server and the
   session. The queue between them is the board's.
-- Keeping STmin between consecutive frames (`IsoTp::peer_gap_us` gives the
-  gap) is the caller's.

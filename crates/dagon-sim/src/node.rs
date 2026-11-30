@@ -621,6 +621,8 @@ impl SimNode {
         let n = finish(&mut out, flags::RESP, f.seq, f.cmd, 1).ok()?;
         out.truncate(n);
         self.enter_download();
+        // Method 1 (and the PMIC's) leaves FORCE_DOWNLOAD_BOOT set.
+        self.esp_rom = Some(SimEspRom::forced(crate::esp_rom::BANNER));
         Some(out)
     }
 
@@ -649,7 +651,12 @@ impl SimNode {
         if rom.rebooted() {
             let mut last = [0u8; 64];
             let n = rom.read(&mut last);
-            self.reset(*now_ms);
+            if rom.force_download() {
+                // FORCE_DOWNLOAD_BOOT still set: back into the loader.
+                self.esp_rom = Some(SimEspRom::forced(crate::esp_rom::BANNER));
+            } else {
+                self.reset(*now_ms);
+            }
             self.raw_sent = last[..n].to_vec();
         }
     }

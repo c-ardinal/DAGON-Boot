@@ -348,26 +348,41 @@ pub struct ProjectRef<'a> {
 /// it must pass [`BootFolder::check_graph`], and the stamp of its inputs
 /// is returned for `boot/<id>/graph.stamp`, which the boot core's build
 /// requires. All features and all targets make the checked graph a
-/// superset of any one build of it.
-fn boot_graph_stamp(p: &ProjectRef<'_>, id: &str, mcu: &str) -> Result<(String, String), String> {
+/// superset of any one build of it. A lock that lacks what the crate now
+/// needs (the DAGON tree it builds from added a dependency) is brought up
+/// to it, every locked version kept: gen writes this crate, and the check
+/// covers the graph the new lock gives. The bool says the lock changed.
+fn boot_graph_stamp(
+    p: &ProjectRef<'_>,
+    id: &str,
+    mcu: &str,
+) -> Result<(String, String, bool), String> {
     use dagon_topology::defs::boot_folder::{stamp_text, BootFolder, STAMP_FILE};
     let rel = format!("{BOOT_CRATES}/{id}");
     let dir = contained(p.base, Path::new(&rel))?;
     let f = BootFolder::read(&dir)?;
     crate::srcver::lock_own_version(&dir)?;
-    let mut cmd = std::process::Command::new("cargo");
-    for k in crate::childenv::secret_env() {
-        cmd.env_remove(k);
+    let metadata = |locked: bool| {
+        let mut cmd = std::process::Command::new("cargo");
+        for k in crate::childenv::secret_env() {
+            cmd.env_remove(k);
+        }
+        crate::childenv::plain_output(&mut cmd);
+        cmd.args(["metadata", "--format-version", "1", "--all-features"])
+            .arg("--manifest-path")
+            .arg(dir.join("Cargo.toml"))
+            .current_dir(&dir);
+        if locked {
+            cmd.arg("--locked");
+        }
+        cmd.output().map_err(|e| format!("cannot run cargo: {e}"))
+    };
+    let mut out = metadata(dir.join("Cargo.lock").is_file())?;
+    let stale = !out.status.success()
+        && crate::srcver::lock_is_stale(&String::from_utf8_lossy(&out.stderr));
+    if stale {
+        out = metadata(false)?;
     }
-    crate::childenv::plain_output(&mut cmd);
-    cmd.args(["metadata", "--format-version", "1", "--all-features"])
-        .arg("--manifest-path")
-        .arg(dir.join("Cargo.toml"))
-        .current_dir(&dir);
-    if dir.join("Cargo.lock").is_file() {
-        cmd.arg("--locked");
-    }
-    let out = cmd.output().map_err(|e| format!("cannot run cargo: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "cargo metadata: {}",
@@ -391,7 +406,11 @@ fn boot_graph_stamp(p: &ProjectRef<'_>, id: &str, mcu: &str) -> Result<(String, 
     };
     let root = crate::dagonsrc::root(p.src, p.base)?;
     f.check_graph(&metadata, &lock, &own, &root)?;
-    Ok((format!("{rel}/{STAMP_FILE}"), stamp_text(&f.stamp()?)))
+    Ok((
+        format!("{rel}/{STAMP_FILE}"),
+        stamp_text(&f.stamp()?),
+        stale,
+    ))
 }
 
 fn has_boot_stage(def: &McuDef) -> bool {
@@ -613,7 +632,16 @@ pub fn write_nodes(
                     }
                     if boot && p.check_boot_graph {
                         match boot_graph_stamp(p, &n.id, &n.mcu) {
-                            Ok((rel, text)) => write(base, &rel, &text, true, &mut written)?,
+                            Ok((rel, text, relocked)) => {
+                                if relocked {
+                                    lines.push(format!(
+                                        "{:<10} {BOOT_CRATES}/{}/Cargo.lock (what the crate now \
+                                         needs added; every locked version kept)",
+                                        "updated", n.id
+                                    ));
+                                }
+                                write(base, &rel, &text, true, &mut written)?
+                            }
                             Err(why) => lines.push(format!(
                                 "skipped    {BOOT_CRATES}/{}/graph.stamp: {why}",
                                 n.id
@@ -1025,6 +1053,38 @@ mod tests {
             "{lines:?}"
         );
         let f = BootFolder::read(&base.join("boot/hub")).unwrap();
+        f.verify_stamp().unwrap();
+        // A dependency the DAGON tree added since the lock was written (a
+        // path package's entry missing): gen adds it and stamps again,
+        // where `--locked` alone stopped.
+        let lock = base.join("boot/hub/Cargo.lock");
+        let text = std::fs::read_to_string(&lock).unwrap();
+        let blocks: Vec<&str> = text.split("\n[[package]]\n").collect();
+        let path_dep = blocks
+            .iter()
+            .skip(2)
+            .position(|b| !b.contains("source = "))
+            .expect("a path package besides the crate itself")
+            + 2;
+        let fewer: Vec<&str> = blocks
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != path_dep)
+            .map(|(_, b)| *b)
+            .collect();
+        std::fs::write(&lock, fewer.join("\n[[package]]\n")).unwrap();
+        let lines = write_nodes(Registry::builtin(), &p, &hub, &[], &[], &cfg).unwrap();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("updated    boot/hub/Cargo.lock")),
+            "{lines:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&lock).unwrap(),
+            text,
+            "no locked version moved"
+        );
         f.verify_stamp().unwrap();
         std::fs::write(base.join("extensions/show/src/extra.rs"), "").unwrap();
         assert!(f.verify_stamp().is_err());

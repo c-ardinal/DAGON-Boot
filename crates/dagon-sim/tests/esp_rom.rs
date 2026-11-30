@@ -124,6 +124,101 @@ fn regions_are_written_in_order_and_the_loader_reboots() {
     assert_eq!(seen.last(), Some(&cmd::FLASH_END));
 }
 
+/// The ROM refuses FLASH_END with no download open (after SPI_FLASH_MD5:
+/// error 6 on the bench). Leaving opens an empty one first, and clears
+/// FORCE_DOWNLOAD_BOOT so the restart boots the flash, not the loader.
+#[test]
+fn leaving_clears_the_forced_download_and_opens_a_download_for_flash_end() {
+    let data = image(2048, 6);
+    let regions = [Region {
+        addr: 0x1_0000,
+        data: &data,
+    }];
+    let mut w = Wire::new(Some(SimEspRom::forced(b"")));
+    block_on(esp::flash(&mut w, &plan(&regions))).unwrap();
+    let rom = w.rom.unwrap();
+    assert!(rom.rebooted() && !rom.force_download());
+    let seen = rom.seen();
+    let tail = &seen[seen.len() - 4..];
+    assert_eq!(
+        tail,
+        [
+            cmd::SPI_FLASH_MD5,
+            cmd::WRITE_REG,
+            cmd::FLASH_BEGIN,
+            cmd::FLASH_END
+        ]
+    );
+}
+
+/// What the bench saw: FLASH_END straight after the MD5 is refused.
+#[test]
+fn flash_end_without_an_open_download_is_refused_with_error_6() {
+    let mut rom = SimEspRom::started(b"");
+    let mut flash = SimFlash::esp32s3(1);
+    let mut now = 0;
+    let mut packet = |rom: &mut SimEspRom, op: u8, data: &[u8]| {
+        let mut f = vec![0xC0, 0x00, op];
+        f.extend((data.len() as u16).to_le_bytes());
+        f.extend([0u8; 4]);
+        f.extend(data);
+        f.push(0xC0);
+        rom.write(&mut flash, &f, &mut now);
+        let mut out = [0u8; 64];
+        let n = rom.read(&mut out);
+        out[..n].to_vec()
+    };
+    let reply = packet(&mut rom, cmd::FLASH_END, &0u32.to_le_bytes());
+    // `01 04 size(2) value(4) status error 00 00` between the C0s.
+    assert_eq!(&reply[1..3], &[0x01, cmd::FLASH_END]);
+    assert_eq!(
+        &reply[reply.len() - 5..reply.len() - 3],
+        &[1, esp_rom::FAILED]
+    );
+    assert!(!rom.rebooted());
+}
+
+/// Any failure leaves the loader running, FORCE_DOWNLOAD_BOOT set, for a
+/// retry: inside a region (erased, not checked), and at a refused
+/// FLASH_BEGIN too, whether a region before it already matched (the body
+/// is new, the header still old) or none did (an earlier attempt may have
+/// left the flash half-written).
+#[test]
+fn any_failure_keeps_the_loader_for_a_retry() {
+    let data = image(3000, 7);
+    let inside = [Region {
+        addr: 0x4000,
+        data: &data,
+    }];
+    let mut w = Wire::new(Some(SimEspRom::forced(b"")));
+    w.corrupt = Some(1);
+    assert!(block_on(esp::flash(&mut w, &plan(&inside))).is_err());
+    let rom = w.rom.unwrap();
+    assert!(!rom.rebooted() && rom.force_download());
+
+    let past = Region {
+        addr: 0xFF_FFF8,
+        data: &data[..16],
+    };
+    let first = Region {
+        addr: 0x1_0000,
+        data: &data,
+    };
+    for regions in [&[past][..], &[first, past][..]] {
+        let mut w = Wire::new(Some(SimEspRom::forced(b"")));
+        assert_eq!(
+            block_on(esp::flash(&mut w, &plan(regions))),
+            Err(EspError::Failed {
+                cmd: cmd::FLASH_BEGIN,
+                code: esp_rom::FAILED
+            })
+        );
+        let rom = w.rom.unwrap();
+        assert!(!rom.rebooted() && rom.force_download(), "{}", regions.len());
+        assert!(!rom.seen().contains(&cmd::WRITE_REG));
+    }
+}
+
 #[test]
 fn the_loader_stays_when_no_reboot_is_asked() {
     let data = image(64, 1);

@@ -648,9 +648,11 @@ where
                 silent.push((node, index, boot, stage0));
             }
             WritePath::Direct => {
-                return Err(format!(
-                    "{node} does not answer; write it directly: dagon flash {node}"
-                ))
+                // No ROM path: the case tells turned off (power, wiring)
+                // from never written (a direct write), as the report of a
+                // run does; nothing is sent to any node.
+                println!("{node}: {}", direct_stop(host, topology, index, node));
+                return Err(format!("stopped; nothing was written ({node}: see above)"));
             }
         }
     }
@@ -836,6 +838,24 @@ where
     } else {
         Err("not every node was written; see above".into())
     }
+}
+
+/// What a write says of node `node` (topology index `index`) that does not
+/// answer and has no ROM path: [`silence_line`] of its case, the case
+/// `dagon status` names (`history unknown` when the records cannot be
+/// read).
+pub(crate) fn direct_stop<T: Transport, C: HostClock>(
+    host: &mut Host<T, C>,
+    topology: &[u8],
+    index: u8,
+    node: &str,
+) -> String {
+    let case = host
+        .target(topology, index)
+        .ok()
+        .and_then(|to| block_on(host.silence(to)).ok())
+        .unwrap_or(Silence::HistoryUnknown);
+    silence_line(case, node)
 }
 
 /// What `dagon update` says of a node that does not answer: the name of

@@ -14,8 +14,13 @@
 //!   sector the bytes touch.
 //! - FLASH_DATA `03` (size, sequence, 0, 0, data): programs one block; the
 //!   header's checksum is 0xEF XORed with every data byte.
-//! - SPI_FLASH_MD5 `13` (address, size, 0, 0): 32 hexadecimal characters.
-//! - FLASH_END `04` (0 reboot, 1 stay).
+//! - SPI_FLASH_MD5 `13` (address, size, 0, 0): 32 hexadecimal characters;
+//!   it closes the open download, as the ROM does.
+//! - FLASH_END `04` (0 reboot, 1 stay): error 6 without an open download
+//!   (what the ESP32-S3 ROM answered after SPI_FLASH_MD5 on the bench).
+//! - WRITE_REG `09` (address, value, mask, delay): only
+//!   `RTC_CNTL_OPTION1_REG`'s FORCE_DOWNLOAD_BOOT is kept; set, a reboot
+//!   restarts the chip in the loader again.
 //!
 //! Error codes: 0x05 for a request that is malformed, 0x06 for one that
 //! cannot be acted on now, 0x07 for a wrong checksum, 0x08 when the flash
@@ -49,6 +54,7 @@ pub mod cmd {
     pub const FLASH_DATA: u8 = 0x03;
     pub const FLASH_END: u8 = 0x04;
     pub const SYNC: u8 = 0x08;
+    pub const WRITE_REG: u8 = 0x09;
     pub const SPI_SET_PARAMS: u8 = 0x0B;
     pub const SPI_ATTACH: u8 = 0x0D;
     pub const SPI_FLASH_MD5: u8 = 0x13;
@@ -74,6 +80,8 @@ pub struct SimEspRom {
     download: Option<Download>,
     /// FLASH_END asked for a reboot: the loader no longer answers.
     rebooted: bool,
+    /// `RTC_CNTL_OPTION1_REG.FORCE_DOWNLOAD_BOOT` (ENTER_ROM's method 1).
+    force_download: bool,
     /// Requests answered, by command, in order.
     seen: Vec<u8>,
 }
@@ -96,8 +104,22 @@ impl SimEspRom {
         }
     }
 
+    /// The loader the ENTER_ROM method that sets FORCE_DOWNLOAD_BOOT
+    /// started: the bit holds until a WRITE_REG clears it.
+    pub fn forced(log: &[u8]) -> Self {
+        SimEspRom {
+            force_download: true,
+            ..SimEspRom::started(log)
+        }
+    }
+
     pub fn rebooted(&self) -> bool {
         self.rebooted
+    }
+
+    /// FORCE_DOWNLOAD_BOOT: a reboot restarts the chip in the loader.
+    pub fn force_download(&self) -> bool {
+        self.force_download
     }
 
     /// Commands answered so far, in order.
@@ -261,6 +283,7 @@ impl SimEspRom {
                 self.reach(addr, len)?;
                 let bytes = flash.peek(addr, len).ok_or(FAILED)?;
                 *now_ms += u64::from(len) * MD5_MS_PER_MIB / (1 << 20);
+                self.download = None;
                 return Ok(dagon_romlink::esp::md5(bytes)
                     .iter()
                     .flat_map(|b| format!("{b:02x}").into_bytes())
@@ -268,8 +291,17 @@ impl SimEspRom {
             }
             cmd::FLASH_END => {
                 words(1)?;
-                self.download = None;
+                self.download.take().ok_or(FAILED)?;
                 self.rebooted = word(data, 0) == 0;
+            }
+            cmd::WRITE_REG => {
+                words(4)?;
+                let (addr, value, mask) = (word(data, 0), word(data, 1), word(data, 2));
+                if addr == dagon_romlink::esp::RTC_CNTL_OPTION1
+                    && mask & dagon_romlink::esp::FORCE_DOWNLOAD_BOOT != 0
+                {
+                    self.force_download = value & dagon_romlink::esp::FORCE_DOWNLOAD_BOOT != 0;
+                }
             }
             _ => return Err(INVALID),
         }

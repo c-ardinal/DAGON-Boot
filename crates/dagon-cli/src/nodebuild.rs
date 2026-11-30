@@ -460,6 +460,7 @@ impl BuildRunner for Cargo {
                 .for_each(|l| drop(tx.send(Line::Err(l))))
         });
         let mut exe = None;
+        let mut stale = false;
         loop {
             if cancel.load(Ordering::Relaxed) {
                 let _ = child.kill();
@@ -467,7 +468,10 @@ impl BuildRunner for Cargo {
                 return Err("cancelled".into());
             }
             match rx.recv_timeout(POLL) {
-                Ok(Line::Err(l)) => log(&l),
+                Ok(Line::Err(l)) => {
+                    stale |= crate::srcver::lock_is_stale(&l);
+                    log(&l)
+                }
                 Ok(Line::Out(l)) => {
                     if let Some(p) = artifact(&l, bin) {
                         exe = Some(p);
@@ -478,11 +482,28 @@ impl BuildRunner for Cargo {
             }
         }
         let status = child.wait().map_err(|e| format!("cargo: {e}"))?;
+        if stale {
+            return Err(stale_lock(dir));
+        }
         if !status.success() {
             return Err(format!("cargo build failed in {}", dir.display()));
         }
         exe.ok_or_else(|| format!("cargo built no binary named '{bin}' in {}", dir.display()))
     }
+}
+
+/// Why a build stopped at a Cargo.lock in `dir` that lacks what the crate
+/// now needs, and how to add it: the lock is the developer's, so the build
+/// does not change it (a dependency they did not add stays visible).
+fn stale_lock(dir: &Path) -> String {
+    format!(
+        "{lock} lacks dependencies added since it was written (the DAGON tree's \
+         or yours); add them, every locked version kept, with \
+         `cargo metadata --offline --format-version 1 --manifest-path {manifest}` \
+         (without --offline if a crate is not downloaded yet), then build again",
+        lock = dir.join("Cargo.lock").display(),
+        manifest = dir.join("Cargo.toml").display(),
+    )
 }
 
 /// The executable of `bin` in one line of cargo's JSON messages.
@@ -732,6 +753,65 @@ mod tests {
             r#"{"reason":"compiler-artifact","target":{"name":"f401-app"},"executable":null}"#;
         assert_eq!(artifact(lib, "f401-app"), None);
         assert_eq!(artifact("not json", "f401-app"), None);
+    }
+
+    /// A dependency added since the developer's Cargo.lock was written
+    /// (here a path crate's, as the DAGON tree's are) stops the build with
+    /// how to add it; the lock stays as it was.
+    #[test]
+    fn a_lock_without_a_dependency_added_since_stops_the_build_with_how_to_add_it() {
+        let base = std::env::temp_dir().join(format!("dagon-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let krate = |name: &str, deps: &str| {
+            let d = base.join(name);
+            std::fs::create_dir_all(d.join("src")).unwrap();
+            std::fs::write(
+                d.join("Cargo.toml"),
+                format!(
+                    "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                     [dependencies]\n{deps}"
+                ),
+            )
+            .unwrap();
+        };
+        krate("lib-b", "");
+        std::fs::write(base.join("lib-b/src/lib.rs"), "").unwrap();
+        krate("lib-c", "");
+        std::fs::write(base.join("lib-c/src/lib.rs"), "").unwrap();
+        krate("pkg", "lib-b = { path = \"../lib-b\" }\n");
+        let manifest = base.join("pkg/Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap() + "[workspace]\n";
+        std::fs::write(&manifest, text).unwrap();
+        std::fs::write(base.join("pkg/src/main.rs"), "fn main() {}\n").unwrap();
+        let mut cfg = Config {
+            base: base.clone(),
+            ..Config::default()
+        };
+        super::write_test_definition(&base, "pkg", "rp2040");
+        cfg.build.insert(
+            "pkg".into(),
+            BuildInputs {
+                package: PathBuf::from("pkg"),
+                bin: None,
+                features: vec![],
+                slot_b_feature: None,
+                boot_features: vec![],
+            },
+        );
+        build_nodes(&cfg, &[], &mut |_| {}, &AtomicBool::new(false)).unwrap();
+        let lock = std::fs::read_to_string(base.join("pkg/Cargo.lock")).unwrap();
+        krate("lib-b", "lib-c = { path = \"../lib-c\" }\n");
+        std::fs::write(base.join("lib-b/src/lib.rs"), "").unwrap();
+        let e = build_nodes(&cfg, &[], &mut |_| {}, &AtomicBool::new(false)).unwrap_err();
+        assert!(
+            e.contains("lacks dependencies added since") && e.contains("cargo metadata --offline"),
+            "{e}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(base.join("pkg/Cargo.lock")).unwrap(),
+            lock
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

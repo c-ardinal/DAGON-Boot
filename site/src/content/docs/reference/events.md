@@ -96,7 +96,7 @@ DAGONの状態の変化は、いずれも状態機械の遷移で、遷移はい
 | `app.trial_started` | 0x24 | `trial_started`: Pending \| Trial → Trial | `slot: u8` (1 B), `version: Version` (4 B), `attempt: u8` (1 B), `max: u8` (1 B) | replay, host |  | ブートローダが待機中のスロットを試行として起動しました（これまでのブート回数は`attempt`回で、ブートローダの許可する上限は`max`回）。 |
 | `app.confirmed` | 0x25 | `confirmed`: Trial → Confirmed | `slot: u8` (1 B), `version: Version` (4 B) | live, host |  | 試行中のスロットを、自己検査の後に確定しました。 |
 | `app.demoted` | 0x26 | `demoted`: Confirmed → Written | `slot: u8` (1 B), `version: Version` (4 B) | live, host |  | 他方のスロットが確定しました。このスロットは確定状態ではなくなりました。 |
-| `app.rolled_back` | 0x27 | `rolled_back`: Pending \| Trial → Reverted | `from: u8` (1 B), `to: u8` (1 B), `reason: u8` (1 B), `version: Version` (4 B) | replay, host |  | ブートローダがスロットをロールバックし（試行回数の上限に到達したか、待機中のイメージが検査に失敗しました）、`to`を起動しました。`version`はロールバック対象のイメージの版です。ロールバック表示は該当イメージ専用で（スロットへの新規イメージ書込で解除）、消費側は新規のロールバックと起動ごとに再生される既存のロールバックを識別可能です。 |
+| `app.rolled_back` | 0x27 | `rolled_back`: Pending \| Trial → Reverted | `from: u8` (1 B), `to: u8` (1 B), `reason: u8` (1 B), `version: Version` (4 B) | replay, host |  | ブートローダがスロットをロールバックし（試行回数の上限に到達したか、待機中のイメージが検査に失敗しました）、`to`を起動しました。`version`はロールバック対象のイメージのバージョンです。ロールバック表示は該当イメージ専用で（スロットへの新規イメージ書込で解除）、消費側は新規のロールバックと起動ごとに再生される既存のロールバックを識別可能です。 |
 | `app.pending_withdrawn` | 0x28 | `pending_withdrawn`: Pending \| Trial → Confirmed | `slot: u8` (1 B), `version: Version` (4 B) | live, replay, host |  | 確定済のスロットが再度待機状態に設定されていました。別のスロットが待機状態になったか、ブートローダがその試行を終了したので、確定済のスロットに復帰します。 |
 
 ### 状態機械`core_image`
@@ -112,11 +112,11 @@ stage0のあるself-bootのマイコンの、ブートローダのスロット1�
 | `app.core_pending_set` | 0x42 | `pending_set`: Written \| Pending \| Reverted → Pending | `slot: u8` (1 B), `version: Version` (4 B) | live, host |  | 次回のリセットでstage0が試行するコアになりました。 |
 | `app.core_confirmed` | 0x43 | `confirmed`: Pending → Confirmed | `slot: u8` (1 B), `version: Version` (4 B) | host |  | 新規のコアが自身の検査に合格し、自身を確定しました。 |
 | `app.core_demoted` | 0x44 | `demoted`: Confirmed → Written | `slot: u8` (1 B), `version: Version` (4 B) | host |  | 別のコアが自身を確定しました。このコアは確定状態ではなくなりました。 |
-| `app.core_rolled_back` | 0x45 | `rolled_back`: Pending → Reverted | `from: u8` (1 B), `to: u8` (1 B), `reason: u8` (1 B), `version: Version` (4 B) | replay, host |  | stage0が待機中のコアを断念し（起動回数の上限に到達したか、イメージが検査に失敗しました）、`to`のコアがその結果を記録しました。`version`は`image`と同様、断念したコアの版です。 |
+| `app.core_rolled_back` | 0x45 | `rolled_back`: Pending → Reverted | `from: u8` (1 B), `to: u8` (1 B), `reason: u8` (1 B), `version: Version` (4 B) | replay, host |  | stage0が待機中のコアを断念し（起動回数の上限に到達したか、イメージが検査に失敗しました）、`to`のコアがその結果を記録しました。`version`は`image`と同様、断念したコアのバージョンです。 |
 
 ### 状態機械`session`
 
-書込のセッションです: 申し出からヘッダ、本体、終了までを扱います。
+書込のセッションです: 申し出からヘッダ、本体、終了までが対象です。
 
 状態: `Idle` (初期状態), `Header`, `Body`。
 
@@ -182,5 +182,5 @@ stage0のあるself-bootのマイコンの、ブートローダのスロット1�
 | `relay.pc_up` | 0x01 | `pc_up`: * → Up | `link: u8` (1 B), `addr: u8` (1 B) | live |  | PCとのリンクがフレームを送受信します: 起動時か、リンク切断後の最初のフレームが到着しました。`link`: その種類のコード。`addr`: そのリンクでのリレー自身のアドレス。 |
 | `relay.pc_down` | 0x02 | `pc_down`: * → Down | `link: u8` (1 B), `addr: u8` (1 B) | live |  | PCへの返答の送信に失敗しました。PCは切断済です。 |
 | `relay.relay_request` | 0x03 | `relay_request`: Up → Up | `link: u8` (1 B), `addr: u8` (1 B), `cmd: u8` (1 B) | live |  | RELAYのリクエストを受理し、リンク`link`（そのid）経由でアドレス`addr`のノードへ転送します。`cmd`: 転送先へ送信するフレームのコマンド（経路が後続する場合はRELAY）。 |
-| `relay.child_control` | 0x04 | `child_control`: Up → Up | `link: u8` (1 B), `nrst: u8` (1 B), `boot0: u8` (1 B) | live |  | SUBCTLが、リンク`link`（そのid）上の復旧対象のリセット線とブートモード線を操作しました: `nrst`と`boot0`はリクエストの指定値（`payload::nrst`、`payload::boot0`）です。 |
+| `relay.child_control` | 0x04 | `child_control`: Up → Up | `link: u8` (1 B), `nrst: u8` (1 B), `boot0: u8` (1 B) | live |  | SUBCTLが、リンク`link`（そのid）上の復旧対象のリセットとブートモードの信号線を操作しました: `nrst`と`boot0`はリクエストの指定値（`payload::nrst`、`payload::boot0`）です。 |
 | `relay.child_raw` | 0x05 | `child_raw`: Up → Up | `addr: u8` (1 B), `len: u16` (2 B), `read_len: u16` (2 B) | live |  | I2C_RAWがアドレス`addr`のROMローダに到達しました: `len`バイトを書込し、`read_len`バイトの読出を要求しました。 |

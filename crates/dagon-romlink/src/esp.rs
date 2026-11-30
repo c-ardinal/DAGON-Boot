@@ -6,7 +6,13 @@
 //! it the flash size, then for each region in order: FLASH_BEGIN (the
 //! loader erases the region), FLASH_DATA in blocks of [`BLOCK`] bytes (the
 //! last padded with 0xFF), and SPI_FLASH_MD5 over the region compared with
-//! the MD5 of what was sent. FLASH_END with the reboot flag ends it.
+//! the MD5 of what was sent. Leaving the loader ([`flash`]'s end, and
+//! after a failure that left no region half-written): FORCE_DOWNLOAD_BOOT
+//! cleared (WRITE_REG; ENTER_ROM's method 1 set it, and it holds the chip
+//! in the loader across every reset short of a power cycle), then an empty
+//! FLASH_BEGIN and FLASH_END (the ROM refuses FLASH_END with error 6 when
+//! no download is open, as after SPI_FLASH_MD5; esptool's `run` does the
+//! same).
 //!
 //! Every packet is one SLIP frame (0xC0 at both ends, 0xC0 as 0xDB 0xDC,
 //! 0xDB as 0xDB 0xDD). A request is `00 cmd size(u16) checksum(u32) data`,
@@ -48,10 +54,16 @@ pub mod cmd {
     pub const FLASH_DATA: u8 = 0x03;
     pub const FLASH_END: u8 = 0x04;
     pub const SYNC: u8 = 0x08;
+    pub const WRITE_REG: u8 = 0x09;
     pub const SPI_SET_PARAMS: u8 = 0x0B;
     pub const SPI_ATTACH: u8 = 0x0D;
     pub const SPI_FLASH_MD5: u8 = 0x13;
 }
+
+/// `RTC_CNTL_OPTION1_REG` of the ESP32-S3 and its FORCE_DOWNLOAD_BOOT bit:
+/// set, every reset short of a power cycle restarts the chip in the loader.
+pub const RTC_CNTL_OPTION1: u32 = 0x6000_812C;
+pub const FORCE_DOWNLOAD_BOOT: u32 = 1;
 
 /// The loader's stream and a clock.
 #[allow(async_fn_in_trait)]
@@ -66,7 +78,9 @@ pub trait EspLink: StreamPort + HostClock {
 pub struct Plan<'a> {
     pub flash_bytes: u32,
     pub regions: &'a [Region<'a>],
-    /// FLASH_END asks the loader to reboot the chip.
+    /// Leave the loader at the end: the chip restarts into what it boots
+    /// (and after a failure that left no region half-written). `false`
+    /// keeps the loader running.
     pub reboot: bool,
     /// How long SYNC is sent, one every [`SYNC_WAIT_MS`], before the
     /// loader counts as absent: [`SYNC_MS`] after ENTER_ROM, longer while
@@ -303,7 +317,12 @@ fn per_mib(bytes: u32, ms_per_mib: u32) -> u32 {
 }
 
 /// Writes `plan` through the loader on `link` and checks every region by
-/// the loader's MD5 of it.
+/// the loader's MD5 of it. With [`Plan::reboot`] the chip leaves the loader
+/// at the end, and after a failure while the flash holds no region
+/// half-written (before the first FLASH_BEGIN, or between a region's
+/// matching MD5 and the next): it then boots what it booted before or what
+/// was written. A failure inside a region leaves the loader running for a
+/// retry; the error is the failure's either way.
 pub async fn flash<L: EspLink>(link: &mut L, plan: &Plan<'_>) -> Result<Stats, EspError> {
     let started = link.now_ms();
     let mut s = Session {
@@ -315,6 +334,28 @@ pub async fn flash<L: EspLink>(link: &mut L, plan: &Plan<'_>) -> Result<Stats, E
         syncs: s.sync(plan.sync_ms.div_ceil(SYNC_WAIT_MS).max(1)).await?,
         ..Stats::default()
     };
+    let mut whole = true;
+    let wrote = write_regions(&mut s, plan, &mut stats, &mut whole).await;
+    if wrote.is_ok() || (plan.reboot && whole) {
+        let left = s.leave(plan.reboot).await;
+        // After a failure the failure is the error, not the way out.
+        if wrote.is_ok() {
+            left?;
+        }
+    }
+    wrote?;
+    stats.elapsed_ms = s.link.now_ms() - started;
+    Ok(stats)
+}
+
+/// The flash setup and every region of `plan`; `whole` is false while a
+/// region is erased and not yet checked.
+async fn write_regions<L: EspLink>(
+    s: &mut Session<'_, L>,
+    plan: &Plan<'_>,
+    stats: &mut Stats,
+    whole: &mut bool,
+) -> Result<(), EspError> {
     s.command(
         cmd::SPI_ATTACH,
         0,
@@ -333,8 +374,15 @@ pub async fn flash<L: EspLink>(link: &mut L, plan: &Plan<'_>) -> Result<Stats, E
         let blocks = len.div_ceil(BLOCK as u32);
         let begin = words([len, blocks, BLOCK as u32, r.addr, 0]);
         let wait = per_mib(len, ERASE_MS_PER_MIB);
-        s.command(cmd::FLASH_BEGIN, 0, begin.as_flattened(), &[], wait)
-            .await?;
+        // A refused FLASH_BEGIN erased nothing; any other end of it may have.
+        *whole = false;
+        if let Err(e) = s
+            .command(cmd::FLASH_BEGIN, 0, begin.as_flattened(), &[], wait)
+            .await
+        {
+            *whole = matches!(e, EspError::Failed { .. });
+            return Err(e);
+        }
         for (seq, part) in r.data.chunks(BLOCK).enumerate() {
             let mut block = [0xFFu8; BLOCK];
             block[..part.len()].copy_from_slice(part);
@@ -368,13 +416,31 @@ pub async fn flash<L: EspLink>(link: &mut L, plan: &Plan<'_>) -> Result<Stats, E
         if !answer.data.eq_ignore_ascii_case(&hex) {
             return Err(EspError::Mismatch(r.addr));
         }
+        *whole = true;
     }
-    // 0 reboots the chip, 1 leaves the loader running.
-    let stay = words([u32::from(!plan.reboot)]);
-    s.command(cmd::FLASH_END, 0, stay.as_flattened(), &[], REPLY_MS)
-        .await?;
-    stats.elapsed_ms = s.link.now_ms() - started;
-    Ok(stats)
+    Ok(())
+}
+
+impl<L: EspLink> Session<'_, L> {
+    /// The end of the loader's session: with `reboot`, FORCE_DOWNLOAD_BOOT
+    /// cleared so the restart boots the flash; then an empty FLASH_BEGIN
+    /// (FLASH_END needs an open download) and FLASH_END, which restarts
+    /// the chip (`reboot`) or leaves the loader running.
+    async fn leave(&mut self, reboot: bool) -> Result<(), EspError> {
+        if reboot {
+            let clear = words([RTC_CNTL_OPTION1, 0, FORCE_DOWNLOAD_BOOT, 0]);
+            self.command(cmd::WRITE_REG, 0, clear.as_flattened(), &[], REPLY_MS)
+                .await?;
+        }
+        let empty = words([0, 0, BLOCK as u32, 0, 0]);
+        self.command(cmd::FLASH_BEGIN, 0, empty.as_flattened(), &[], REPLY_MS)
+            .await?;
+        // 0 reboots the chip, 1 leaves the loader running.
+        let stay = words([u32::from(!reboot)]);
+        self.command(cmd::FLASH_END, 0, stay.as_flattened(), &[], REPLY_MS)
+            .await?;
+        Ok(())
+    }
 }
 
 /// MD5 (RFC 1321) of `data`: what SPI_FLASH_MD5 answers with.

@@ -262,10 +262,11 @@ flag = { unverified = "register" }
 # GitHub issue 118).
 masked_max_us = 362
 # The longest one request that erases nothing keeps the providing task
-# (the digest over a full slot in XFER_END or SET_PENDING) is to be
-# measured on the board
-# (samples/hardware-test/README.md, "Request time").
-request_max_ms = "unmeasured"
+# (the digest over a full slot in XFER_END or SET_PENDING): the longest
+# verify measured on the board, scaled to a full slot and rounded up
+# (NUCLEO-F401RE: verify 706 ms for a 122,072-byte image, slot 0x1_FE00;
+# samples/hardware-test/README.md, "Request time", GitHub issue 120).
+request_max_ms = 756
 flash_op = "fetch-stall"
 # A program writes a 32-bit word at a time (FLASH_CR PSIZE x32, as
 # embassy-stm32 0.6 sets it), and erased flash reads 0xFF (RM0368, Flash

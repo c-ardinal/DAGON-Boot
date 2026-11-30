@@ -77,7 +77,7 @@ prefix = "["
 erased_value = 255
 flash_op = "fetch-stall"
 masked_max_us = 362
-request_max_ms = "unmeasured"
+request_max_ms = 756
 write_unit = 4
 
 [[execution.erase_regions]]

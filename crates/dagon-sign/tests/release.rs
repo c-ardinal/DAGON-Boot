@@ -247,6 +247,7 @@ fn registry_with_facts() -> dagon_topology::defs::Registry {
     let toml = dir.join("dagon.toml");
     let mut text = String::from(
         "format = 1\n[mcu_override.rp2040.execution]\nmasked_max_us = \"unmeasured\"\n\
+         request_max_ms = \"unmeasured\"\n\
          [[mcu_override.rp2040.execution.erase_regions]]\nstart = 0x1000_0000\n\
          unit_max_ms = { unverified = 450 }\n\
          [mcu_override.stm32f401re.execution]\nmasked_max_us = 20\nrequest_max_ms = 700\n",

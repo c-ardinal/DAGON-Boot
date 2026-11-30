@@ -305,7 +305,7 @@ pub fn command(a: &DeployArgs) -> Result<(), String> {
             p.release.display()
         ));
     }
-    let mut host = crate::serial::host(a.port.as_deref())?;
+    let mut host = crate::serial::host(a.port.as_deref(), Some(&t))?;
     let reg = crate::defs::registry(&cfg)?;
     let topology = dagon_topology::compile_with(&reg, &t).map_err(|e| e.to_string())?;
     host.timings = crate::device::node_timings(&reg, &t)?;

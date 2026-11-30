@@ -7,7 +7,8 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 const CONFIG: &str = "Project file the defaults come from [default: ./dagon.toml]";
 const TOPOLOGY: &str = "Topology YAML [default: topology in dagon.toml]";
 const HUB_PORT: &str =
-    "Serial port of the hub [default: the USB device c0de:cafe or named \"DAGON hub\"]";
+    "Serial port of the hub, or tcp://HOST:PORT for a hub whose uplink is wifi-tcp or ethernet \
+                        [default: the USB device c0de:cafe or named \"DAGON hub\"]";
 const KEY: &str = "Secret signing key file, outside any git work tree \
                    [default: the one set of $DAGON_SIGNING_KEY_COMMAND, $DAGON_SIGNING_KEY_SEED, $DAGON_SIGNING_KEY]";
 const PUBKEY: &str = "Public key file the release is verified with \
@@ -19,6 +20,8 @@ const NO_OPEN: &str = "Do not open the browser; the address and passphrase are p
 const AFTER_HELP: &str = "\
 Most commands take their defaults from ./dagon.toml (or --config <file>).
 The hub is found by USB ID c0de:cafe or product \"DAGON hub\" unless --port is given.
+A hub whose uplink in the topology is wifi-tcp or ethernet is reached with
+--port tcp://HOST:PORT.
 The secret key file is --key <file> or $DAGON_SIGNING_KEY and must lie outside any git
 work tree. To keep the key elsewhere, set instead $DAGON_SIGNING_KEY_COMMAND to a
 command that prints it as 64 hex digits (the OS key store, a password manager), or

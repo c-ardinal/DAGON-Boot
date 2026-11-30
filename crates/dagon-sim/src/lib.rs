@@ -15,6 +15,8 @@
 //!   transactions.
 //! - [`TimedRelay`]: a [`SimRelay`] whose answers take the links' and
 //!   flash's real time (one model for `dagon demo` and the browser demo).
+//! - [`tcp`]: a [`SimRelay`] served on a localhost TCP connection (the
+//!   `wifi-tcp` uplink), with the faults of a network link.
 //! - [`world`]: the wiring of any topology, from the definitions given.
 //! - [`listen`]: when the hub's STAY reaches a node's boot core on each
 //!   link kind, against the listen window its MCU definition opens.
@@ -33,6 +35,9 @@ pub mod relay;
 pub mod rng;
 pub mod rom;
 pub mod store;
+/// Needs threads and sockets: not in the browser build.
+#[cfg(not(target_family = "wasm"))]
+pub mod tcp;
 pub mod timing;
 pub mod world;
 

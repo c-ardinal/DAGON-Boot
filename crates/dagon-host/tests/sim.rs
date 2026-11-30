@@ -35,6 +35,8 @@ mod lossy_uart;
 mod ring;
 #[path = "sim/serial_rom.rs"]
 mod serial_rom;
+#[path = "sim/tcp.rs"]
+mod tcp;
 
 const YAML: &str = include_str!("../../../topology/sim-pair.yaml");
 
@@ -123,6 +125,11 @@ fn release() -> Vec<u8> {
 
 /// Hub and seg both running 1.0.0 from slot A, confirmed.
 fn sim() -> Sim {
+    sim_of(hub_and_seg())
+}
+
+/// The simulated hub and seg of [`sim`].
+fn hub_and_seg() -> SimRelay {
     let mut hub = demo_hub(*key().pk, 7);
     let v = Version::new(1, 0, 0);
     hub.node
@@ -132,7 +139,7 @@ fn sim() -> Sim {
     let seg = hub.i2c_node(NODE_I2C_PORT, NODE_I2C_ADDR).unwrap();
     seg.provision_core(|m| *key().sk.sign(m, None)).unwrap();
     seg.provision(&seg_img(0, v), 0).unwrap();
-    sim_of(hub)
+    hub
 }
 
 /// The host's side of the link to `hub`.

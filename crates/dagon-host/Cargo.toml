@@ -22,7 +22,7 @@ std = []
 [dev-dependencies]
 dagon-agent = { path = "../dagon-agent" }
 # The tests build ROM maps from the builtin definitions.
-dagon-host = { path = ".", features = ["defs"] }
+dagon-host = { path = ".", features = ["defs", "std"] }
 dagon-sign = { path = "../dagon-sign" }
 dagon-sim = { path = "../dagon-sim" }
 dagon-topology = { path = "../dagon-topology" }

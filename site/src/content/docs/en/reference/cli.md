@@ -72,6 +72,8 @@ Words:
 
 Most commands take their defaults from ./dagon.toml (or --config <file>).
 The hub is found by USB ID c0de:cafe or product "DAGON hub" unless --port is given.
+A hub whose uplink in the topology is wifi-tcp or ethernet is reached with
+--port tcp://HOST:PORT.
 The secret key file is --key <file> or $DAGON_SIGNING_KEY and must lie outside any git
 work tree. To keep the key elsewhere, set instead $DAGON_SIGNING_KEY_COMMAND to a
 command that prints it as 64 hex digits (the OS key store, a password manager), or
@@ -204,7 +206,7 @@ Options:
           Install what needs no administrator rights
 
       --port <NAME>
-          Serial port of the hub [default: the USB device c0de:cafe or named "DAGON hub"]
+          Serial port of the hub, or tcp://HOST:PORT for a hub whose uplink is wifi-tcp or ethernet [default: the USB device c0de:cafe or named "DAGON hub"]
 
       --topology <YAML>
           Topology YAML [default: topology in dagon.toml, else every MCU family]
@@ -494,7 +496,7 @@ Options:
           Refuse a node with boot core slots that has no boot crate
 
       --port <NAME>
-          Serial port of the hub [default: the USB device c0de:cafe or named "DAGON hub"]
+          Serial port of the hub, or tcp://HOST:PORT for a hub whose uplink is wifi-tcp or ethernet [default: the USB device c0de:cafe or named "DAGON hub"]
 
       --topology <YAML>
           Topology YAML [default: topology in dagon.toml]
@@ -527,7 +529,7 @@ Options:
           Update only this node (repeat for more) [default: every node]
 
       --port <NAME>
-          Serial port of the hub [default: the USB device c0de:cafe or named "DAGON hub"]
+          Serial port of the hub, or tcp://HOST:PORT for a hub whose uplink is wifi-tcp or ethernet [default: the USB device c0de:cafe or named "DAGON hub"]
 
       --topology <YAML>
           Topology YAML [default: topology in dagon.toml]
@@ -562,7 +564,7 @@ Options:
           Node id in the topology
 
       --port <NAME>
-          Serial port of the hub [default: the USB device c0de:cafe or named "DAGON hub"]
+          Serial port of the hub, or tcp://HOST:PORT for a hub whose uplink is wifi-tcp or ethernet [default: the USB device c0de:cafe or named "DAGON hub"]
 
       --topology <YAML>
           Topology YAML [default: topology in dagon.toml]
@@ -591,7 +593,7 @@ Options:
           Signed recovery agent image of the node
 
       --port <NAME>
-          Serial port of the hub [default: the USB device c0de:cafe or named "DAGON hub"]
+          Serial port of the hub, or tcp://HOST:PORT for a hub whose uplink is wifi-tcp or ethernet [default: the USB device c0de:cafe or named "DAGON hub"]
 
       --topology <YAML>
           Topology YAML [default: topology in dagon.toml]
@@ -623,7 +625,7 @@ Usage: dagon status [OPTIONS]
 
 Options:
       --port <NAME>
-          Serial port of the hub [default: the USB device c0de:cafe or named "DAGON hub"]
+          Serial port of the hub, or tcp://HOST:PORT for a hub whose uplink is wifi-tcp or ethernet [default: the USB device c0de:cafe or named "DAGON hub"]
 
       --topology <YAML>
           Topology YAML [default: topology in dagon.toml]
@@ -658,7 +660,7 @@ Options:
           Folder for result.json and report.html [default: the images folder]
 
       --port <NAME>
-          Serial port of the hub [default: the USB device c0de:cafe or named "DAGON hub"]
+          Serial port of the hub, or tcp://HOST:PORT for a hub whose uplink is wifi-tcp or ethernet [default: the USB device c0de:cafe or named "DAGON hub"]
 
       --topology <YAML>
           Topology YAML [default: topology in dagon.toml]

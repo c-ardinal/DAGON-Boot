@@ -6,7 +6,7 @@
 //! after the attempts run out, otherwise the confirmed slot), sets the
 //! watchdog to the confirmed period when the slot is not on trial, and
 //! jumps. With no startable slot it shows the board's halt pattern on its
-//! boot LED and stays here.
+//! boot LED (its `dagon_events::Display`) and stays here.
 //!
 //! Before the log decides, the boot core opens its I2C target link (the
 //! board's DAGON bus, `link.rs` from build.rs) and enters update mode when
@@ -56,7 +56,8 @@ use dagon_core::bootcore::{settle_log, Cell, MustReset, Settled, CLEARED};
 use dagon_core::log::Log;
 use dagon_ed25519::Ed25519Small;
 use dagon_events::{
-    compose, compose_boot, BootExtension, Bounds, Clock, Extension, Layer, Nop, Published, Watchdog,
+    compose, compose_boot, BootExtension, Bounds, Clock, Display, Extension, Layer, Nop, Published,
+    Watchdog,
 };
 use dagon_format::header::port_kind;
 use dagon_mcu_stm32f401re::boot_link::I2cPort;
@@ -160,7 +161,6 @@ const CONFIG: BootConfig = BootConfig {
 };
 
 /// Half period of the halt blink in CPU cycles; `None`: the LED stays off.
-#[allow(dead_code)]
 const HALT_BLINK_CYCLES: Option<u32> = match board_def::HALT_BLINK_PERIOD_MS {
     Some(ms) => Some(SYSCLK_HZ / 1000 * (ms / 2)),
     None => None,
@@ -282,22 +282,39 @@ pub fn run<E: Extension>(chain: E, limits: &'static [BootExtension], link_addr: 
     }
     boot.halt(&mut chain);
     #[cfg(boot_led)]
-    {
+    let led = {
         let off = if board_def::BOOT_LED_ACTIVE_HIGH {
             Level::Low
         } else {
             Level::High
         };
-        let mut led = Output::new(take!(p.boot_led), off, Speed::Low);
-        if let Some(cycles) = HALT_BLINK_CYCLES {
-            loop {
-                led.toggle();
-                cortex_m::asm::delay(cycles);
+        Some(Output::new(take!(p.boot_led), off, Speed::Low))
+    };
+    #[cfg(not(boot_led))]
+    let led = None;
+    Display::halt(BoardDisplay(led))
+}
+
+/// DAGON's `Display` at boot: the board's `[boot] led`, taken unlit, and
+/// its `halt`. A halt blinks the LED every [`HALT_BLINK_CYCLES`], or lets
+/// it go when the pattern is off; then the core sleeps.
+struct BoardDisplay(Option<Output<'static>>);
+
+impl Display for BoardDisplay {
+    // Inlined into `run`: no bytes over the code it took the place of.
+    #[inline(always)]
+    fn halt(self) -> ! {
+        if let Some(mut led) = self.0 {
+            if let Some(cycles) = HALT_BLINK_CYCLES {
+                loop {
+                    led.toggle();
+                    cortex_m::asm::delay(cycles);
+                }
             }
         }
-    }
-    loop {
-        cortex_m::asm::wfi();
+        loop {
+            cortex_m::asm::wfi();
+        }
     }
 }
 

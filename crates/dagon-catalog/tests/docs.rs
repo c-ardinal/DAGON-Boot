@@ -182,6 +182,8 @@ fn what_the_catalog_says_the_tree_has_is_checked_by_the_build() {
             dagon_port::SlotStore,
             dagon_events::Extension,
             dagon_events::BoardBringUp,
+            dagon_events::Display,
+            dagon_events::LogSink,
             dagon_port::NodeLink;
         parts:
             dagon_agent::image,

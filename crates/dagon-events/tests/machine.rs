@@ -10,8 +10,9 @@ use core::task::{Context, Poll, Waker};
 
 use dagon_events::{
     compose, compose_unpublished, decisions, extensions, state_machine, Accept, Bounds, Compact,
-    Ctx, DecisionId, Delay, Event, EventRecord, ExtId, Extension, Health, Layer, Nop, NotReplayed,
-    Observe, Published, Reader, RebootRequest, Refused, Snapshot, TrialInfo, UpdateOffer, Watchdog,
+    Ctx, DecisionId, Delay, Event, EventRecord, ExtId, Extension, Health, Layer, LogSink, Nop,
+    NotReplayed, Observe, Published, Reader, RebootRequest, Recent, Refused, Snapshot, TrialInfo,
+    UpdateOffer, Watchdog,
 };
 use dagon_format::version::Version;
 
@@ -389,6 +390,49 @@ fn drops_beyond_255_are_carried_to_later_records() {
         reported += u32::from(reader.recent().try_take().unwrap().dropped);
     }
     assert_eq!(reported, 599);
+}
+
+/// A layer's [`LogSink`] gets every record its full ring drops, oldest
+/// first, once each, and not inside the push's critical section: another
+/// thread enters a critical section while the sink waits for it.
+#[test]
+fn a_log_sink_gets_the_records_the_ring_drops_outside_the_critical_section() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    type Lost = std::rc::Rc<RefCell<Vec<(u32, u8, bool)>>>;
+    struct Keep(Lost);
+    impl LogSink for Keep {
+        // The probe: a host thread whose ring read takes the critical
+        // section, so it finishes only when this call is outside it.
+        fn overflow(&self, lost: &EventRecord) {
+            static PROBE: Recent<1> = Recent::new();
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = PROBE.try_take();
+                tx.send(()).ok()
+            });
+            let unmasked = rx.recv_timeout(Duration::from_secs(5)).is_ok();
+            self.0.borrow_mut().push((lost.seq, lost.dropped, unmasked));
+        }
+    }
+
+    let lost = Lost::default();
+    let events: &'static mut Published<(), 2, Keep> =
+        Box::leak(Box::new(Published::with_sink(Keep(lost.clone()))));
+    let mut chain = compose(Layer::App, events, Nop, Nop, bounds());
+    let reader = chain.reader();
+    let mut m = transfer::Machine::new();
+    for _ in 0..5 {
+        m.reset(&mut chain).unwrap();
+    }
+    drop(chain);
+    // The ring's own count is as without a sink.
+    let kept: Vec<_> = core::iter::from_fn(|| reader.recent().try_take())
+        .map(|r| (r.seq, r.dropped))
+        .collect();
+    assert_eq!(kept, [(4, 1), (5, 2)]);
+    assert_eq!(*lost.borrow(), [(1, 0, true), (2, 0, true), (3, 1, true)]);
 }
 
 /// Answers after `cost_us` on the shared clock.

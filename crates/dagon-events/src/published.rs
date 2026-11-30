@@ -10,7 +10,8 @@
 //! each of their operations, to copy one [`EventRecord`] or one
 //! [`Latest`] in or out; no closure of a caller and no
 //! [`Snapshot::apply`] runs inside one. The event count is an atomic
-//! written by the one writer.
+//! written by the one writer. A record the ring drops goes to the
+//! layer's [`LogSink`] after the section ends.
 
 use core::cell::Cell;
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -37,6 +38,28 @@ pub struct Latest<S> {
     pub state: S,
     /// The last event's record; `seq` counts every event published.
     pub last: EventRecord,
+}
+
+/// The `LogSink` port ([`crate::PORTS`]): where the records a full
+/// [`Recent`] ring drops go. [`Published`] hands it each one after the
+/// push's critical section, interrupts unmasked, in the context of the
+/// chain that publishes (an event's delivery), at most once per event;
+/// it is bounded as the delivery is and must not wait for the ring's
+/// reader. The ring counts the record lost in `dropped` whatever the sink
+/// does. DAGON's: [`NoLogSink`]. Extensions have no log call yet, so the
+/// overflow is all that reaches it.
+pub trait LogSink {
+    /// `lost`: the record dropped to make room, its own `dropped` in it.
+    fn overflow(&self, lost: &EventRecord);
+}
+
+/// DAGON's [`LogSink`]: a dropped record is only counted.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoLogSink;
+
+impl LogSink for NoLogSink {
+    #[inline(always)]
+    fn overflow(&self, _lost: &EventRecord) {}
 }
 
 /// Receivers [`Published::latest`] can hand out.
@@ -96,10 +119,12 @@ impl<const N: usize> Recent<N> {
     /// them would make room and still lose the next record. Inside it: at
     /// most three ring operations, each a copy of one [`EventRecord`],
     /// and a counter; no caller's code but, in a measuring build, the
-    /// two functions of its [`Timing`] around them.
+    /// two functions of its [`Timing`] around them. Returns the record
+    /// lost, for the caller to hand on after the section.
     #[allow(clippy::disallowed_methods)]
-    pub(crate) fn push(&self, mut rec: EventRecord) {
+    pub(crate) fn push(&self, mut rec: EventRecord) -> Option<EventRecord> {
         self.unreported.lock(|u| {
+            let mut gone = None;
             #[cfg(any(test, feature = "masked-time"))]
             let started = self.timing.map(|t| (t.now_us)());
             let mut lost = u.get();
@@ -107,6 +132,7 @@ impl<const N: usize> Recent<N> {
                 if let Ok(oldest) = self.ring.try_receive() {
                     // The dropped record's own report is lost with it.
                     lost = lost.saturating_add(1 + u32::from(oldest.dropped));
+                    gone = Some(oldest);
                 }
             }
             let report = lost.min(u32::from(u8::MAX));
@@ -115,13 +141,15 @@ impl<const N: usize> Recent<N> {
                 lost -= report;
             } else {
                 lost = lost.saturating_add(1);
+                gone = Some(rec);
             }
             u.set(lost);
             #[cfg(any(test, feature = "masked-time"))]
             if let (Some(t), Some(started)) = (self.timing, started) {
                 (t.note)((t.now_us)().saturating_sub(started));
             }
-        });
+            gone
+        })
     }
 
     /// The oldest record, if any.
@@ -142,7 +170,8 @@ impl<const N: usize> Default for Recent<N> {
 }
 
 /// A layer's published events: the latest state, waitable by several
-/// tasks, and the ring of recent records.
+/// tasks, and the ring of recent records, whose overflow goes to `L`
+/// ([`Published::with_sink`]).
 ///
 /// The layer package (the MCU package's start, the host) creates it,
 /// keeps it private and hands it to [`crate::compose`] by exclusive
@@ -166,20 +195,17 @@ impl<const N: usize> Default for Recent<N> {
 /// ```compile_fail,E0080
 /// static EMPTY: dagon_events::Recent<0> = dagon_events::Recent::new();
 /// ```
-pub struct Published<S: Snapshot, const N: usize> {
+pub struct Published<S: Snapshot, const N: usize, L: LogSink = NoLogSink> {
     latest: Watch<Cs, Latest<S>, WATCHERS>,
     recent: Recent<N>,
     /// Events published; the one writer's (see [`Recent`]).
     seq: AtomicU32,
+    sink: L,
 }
 
 impl<S: Snapshot, const N: usize> Published<S, N> {
     pub const fn new() -> Self {
-        Published {
-            latest: Watch::new(),
-            recent: Recent::new(),
-            seq: AtomicU32::new(0),
-        }
+        Self::with_sink(NoLogSink)
     }
 
     /// [`Published::new`] whose ring of recent events times its critical
@@ -190,6 +216,19 @@ impl<S: Snapshot, const N: usize> Published<S, N> {
             latest: Watch::new(),
             recent: Recent::timed(timing),
             seq: AtomicU32::new(0),
+            sink: NoLogSink,
+        }
+    }
+}
+
+impl<S: Snapshot, const N: usize, L: LogSink> Published<S, N, L> {
+    /// [`Published::new`] whose ring hands what it drops to `sink`.
+    pub const fn with_sink(sink: L) -> Self {
+        Published {
+            latest: Watch::new(),
+            recent: Recent::new(),
+            seq: AtomicU32::new(0),
+            sink,
         }
     }
 
@@ -204,7 +243,9 @@ impl<S: Snapshot, const N: usize> Published<S, N> {
         l.state.apply(e);
         l.last = rec;
         self.latest.sender().send(l);
-        self.recent.push(rec);
+        if let Some(lost) = self.recent.push(rec) {
+            self.sink.overflow(&lost);
+        }
     }
 }
 
@@ -222,18 +263,20 @@ impl<S: Snapshot, const N: usize> Default for Published<S, N> {
 ///     r.recent().push(dagon_events::EventRecord::default());
 /// }
 /// ```
-pub struct Reader<S: Snapshot + 'static, const N: usize>(&'static Published<S, N>);
+pub struct Reader<S: Snapshot + 'static, const N: usize, L: LogSink + 'static = NoLogSink>(
+    &'static Published<S, N, L>,
+);
 
-impl<S: Snapshot + 'static, const N: usize> Clone for Reader<S, N> {
+impl<S: Snapshot + 'static, const N: usize, L: LogSink + 'static> Clone for Reader<S, N, L> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<S: Snapshot + 'static, const N: usize> Copy for Reader<S, N> {}
+impl<S: Snapshot + 'static, const N: usize, L: LogSink + 'static> Copy for Reader<S, N, L> {}
 
-impl<S: Snapshot + 'static, const N: usize> Reader<S, N> {
-    pub(crate) fn new(p: &'static Published<S, N>) -> Self {
+impl<S: Snapshot + 'static, const N: usize, L: LogSink + 'static> Reader<S, N, L> {
+    pub(crate) fn new(p: &'static Published<S, N, L>) -> Self {
         Reader(p)
     }
 
@@ -293,6 +336,27 @@ mod tests {
         assert_eq!(noted(), (RING as u32 + 1, 7));
         assert_eq!(ring.try_take().map(|r| r.dropped), Some(0));
         assert_eq!(ring.try_take().map(|r| r.dropped), Some(1));
+    }
+
+    /// A push hands back the record it dropped, the oldest, with its
+    /// own report in it; none while the ring has room.
+    #[test]
+    fn a_push_hands_back_the_record_it_drops() {
+        let ring: Recent<RING> = Recent::new();
+        let rec = |seq| EventRecord {
+            seq,
+            ..EventRecord::default()
+        };
+        assert_eq!(ring.push(rec(1)), None);
+        assert_eq!(ring.push(rec(2)), None);
+        assert_eq!(ring.push(rec(3)).map(|r| (r.seq, r.dropped)), Some((1, 0)));
+        assert_eq!(ring.push(rec(4)).map(|r| (r.seq, r.dropped)), Some((2, 0)));
+        // Record 3 reported the loss of 1; dropping it loses both.
+        assert_eq!(ring.push(rec(5)).map(|r| (r.seq, r.dropped)), Some((3, 1)));
+        let left: Vec<_> = core::iter::from_fn(|| ring.try_take())
+            .map(|r| (r.seq, r.dropped))
+            .collect();
+        assert_eq!(left, [(4, 1), (5, 2)]);
     }
 
     /// A reader that runs between any two pushes (a push is one critical

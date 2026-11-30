@@ -19,6 +19,7 @@ mod board;
 mod catalog;
 mod compact;
 mod compose;
+mod display;
 mod event;
 mod extension;
 mod machine;
@@ -32,6 +33,7 @@ pub use compose::{
     compose, compose_boot, compose_unpublished, BootComposed, BootExtension, Bounds, Clock,
     Composed, Head, NoPublisher, NotReplayed, Sink, Watchdog,
 };
+pub use display::{Display, NoDisplay};
 pub use event::{Event, EventRecord, Kind, Layer, Payload, Refused};
 pub use extension::{
     Accept, Chain, Ctx, DecisionId, DecisionPoint, Delay, ExtId, Extension, Health, Nop,
@@ -40,7 +42,7 @@ pub use extension::{
 pub use ports::{InTree, Port, PortDefault, Service, Trust, PORTS};
 #[cfg(any(test, feature = "masked-time"))]
 pub use published::Timing;
-pub use published::{Latest, Published, Reader, Recent, Snapshot, WATCHERS};
+pub use published::{Latest, LogSink, NoLogSink, Published, Reader, Recent, Snapshot, WATCHERS};
 
 /// The `event` contract's number: the catalog kinds, their codes and the
 /// meaning of their payloads and of [`EventRecord`]. Adding a kind or a

@@ -266,7 +266,7 @@ pub const PORTS: &[Port] = &[
         Untrusted,
         "at boot it runs in the sandbox with the declared pins and buses",
         &[S::Return, S::Pins, S::Buses, S::Time, S::Memory],
-        Planned("dagon_events::Display"),
+        Has(&["dagon_events::Display"]),
     ),
     port(
         "LogSink",
@@ -275,7 +275,7 @@ pub const PORTS: &[Port] = &[
         Untrusted,
         "",
         &[S::Return, S::Events, S::Time, S::Memory],
-        Planned("dagon_events::LogSink"),
+        Has(&["dagon_events::LogSink"]),
     ),
     port(
         "SelfCheck",

@@ -9,7 +9,7 @@ use crate::extension::{
     Accept, Ctx, DecisionId, Delay, ExtId, Extension, Health, Nop, RebootRequest, TrialInfo,
     UpdateOffer, DECISION_BOUND_MS,
 };
-use crate::published::{Published, Reader, Snapshot};
+use crate::published::{LogSink, Published, Reader, Snapshot};
 use crate::sealed::{SealedHead, SealedSink, Token};
 
 /// The layer's monotonic clock in microseconds. DAGON's own: the MCU
@@ -83,8 +83,8 @@ impl Head for NoPublisher {
     fn publish(&self, _e: &Event<'_>, _: Token) {}
 }
 
-impl<S: Snapshot, const N: usize> SealedHead for &'static Published<S, N> {}
-impl<S: Snapshot, const N: usize> Head for &'static Published<S, N> {
+impl<S: Snapshot, const N: usize, L: LogSink> SealedHead for &'static Published<S, N, L> {}
+impl<S: Snapshot, const N: usize, L: LogSink> Head for &'static Published<S, N, L> {
     fn publish(&self, e: &Event<'_>, _: Token) {
         Published::publish(self, e)
     }
@@ -225,13 +225,13 @@ impl<H: Head, B: Extension, U: Extension, C> Sink for Composed<H, B, U, C> {
 /// static EVENTS: Published<(), 4> = Published::new();
 /// let c = compose(Layer::App, &EVENTS, Nop, Nop, Bounds::new(|| 0u64, Watchdog::new(8, 8)));
 /// ```
-pub fn compose<S: Snapshot, const N: usize, B: Extension, U: Extension, C: Clock>(
+pub fn compose<S: Snapshot, const N: usize, L: LogSink, B: Extension, U: Extension, C: Clock>(
     layer: Layer,
-    events: &'static mut Published<S, N>,
+    events: &'static mut Published<S, N, L>,
     board: B,
     user: U,
     bounds: Bounds<C>,
-) -> Composed<&'static Published<S, N>, B, U, C> {
+) -> Composed<&'static Published<S, N, L>, B, U, C> {
     Composed {
         parts: Parts {
             layer,
@@ -407,12 +407,12 @@ impl<H: Head, B: Extension, U: Extension, C> Composed<H, B, U, C> {
 
 const BOUND_US: u64 = DECISION_BOUND_MS as u64 * 1000;
 
-impl<S: Snapshot, const N: usize, B: Extension, U: Extension, C: Clock>
-    Composed<&'static Published<S, N>, B, U, C>
+impl<S: Snapshot, const N: usize, L: LogSink, B: Extension, U: Extension, C: Clock>
+    Composed<&'static Published<S, N, L>, B, U, C>
 {
     /// Read access to the published events, for the layer start to hand
     /// to display, log and application tasks.
-    pub fn reader(&self) -> Reader<S, N> {
+    pub fn reader(&self) -> Reader<S, N, L> {
         Reader::new(self.parts.head)
     }
 
@@ -456,7 +456,7 @@ impl<S: Snapshot, const N: usize, B: Extension, U: Extension, C: Clock>
         &mut self,
         point: DecisionId,
         mut ask: impl FnMut(
-            &mut Parts<&'static Published<S, N>, B, U>,
+            &mut Parts<&'static Published<S, N, L>, B, U>,
             usize,
             &Ctx<'_>,
             Token,

@@ -995,7 +995,8 @@ class Run:
         ok = True
         try:
             self.start_state = self.check_identity("run-start")
-            off = move_off(self.start_state, scenarios, self.nodes)
+            runs = [sc for sc in scenarios if not self.unmet(sc)]
+            off = move_off(self.start_state, runs, self.nodes)
             if off:
                 cmd, rc, log, st, _ = self.step(
                     "move-off", 0, {"do": "deploy", "version": MOVE_OFF, "nodes": off})
@@ -1003,9 +1004,7 @@ class Run:
                             f"{', '.join(off)} ran a version this run deploys; now {MOVE_OFF}")
             for sc in scenarios:
                 verdict, i = "PASS", None
-                missing = {"erase-probe": not self.erase_probe,
-                           "operator": not self.operator}.get(sc.get("needs"))
-                if missing:
+                if self.unmet(sc):
                     why = f"no --{sc['needs']}"
                     self.record(sc["id"], 0, None, None, None, None, "SKIPPED", why)
                     self.results.append({"id": sc["id"], "title": sc["title"],
@@ -1029,6 +1028,11 @@ class Run:
             ok = False
             self.results.append({"id": "-", "title": "run", "result": f"STOPPED: {e!r}"})
         return self.finish(ok)
+
+    def unmet(self, sc):
+        """Whether `sc` needs an option this run was not given (SKIPPED)."""
+        return {"erase-probe": not self.erase_probe,
+                "operator": not self.operator}.get(sc.get("needs"), False)
 
     def finish(self, ok):
         """Restores after a failure, writes results.json; the exit code."""
@@ -1932,8 +1936,12 @@ def selftest_operator():
         asked.clear()
         r = fresh(operator=False)
         r.run([{"id": "silent-watch", "title": "t", "needs": "operator",
-                "steps": [{"do": "unplug", "node": "watch"}]}])
+                "steps": [{"do": "unplug", "node": "watch"},
+                          {"do": "deploy", "version": "2.0.1", "nodes": ["watch"],
+                           "expect": "stopped"}]}])
         assert r.results[0]["result"] == "SKIPPED (no --operator)" and not asked, r.results
+        # A skipped scenario moves no node off the version it would write.
+        assert "deploy" not in json.loads(state.read_text())["calls"], r.results
     assert silence_of("seg: no answer (Timeout); history unknown\nhub: version 1") == {"seg": "history unknown"}
     selftest_move_off()
 

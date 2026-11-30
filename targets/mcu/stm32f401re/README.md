@@ -247,8 +247,10 @@ the node's boot extensions (`nodes/<node>/dagon/boot_wiring.rs`, each
 declared trusted in dagon.toml, see site/src/content/docs/reference/extension-manifest.md) and sets
 `DAGON_BOOT_CRATE` (that folder) and `DAGON_TARGET_TAG` (the node's tag)
 for its build. It accepts only app images tagged with the node's tag.
-With nothing startable it shows the halt pattern on the boot LED of the
-node's board (`[boot] led` and `halt`; a node without a board has none).
+With nothing startable it serves recovery mode on the node's DAGON I2C
+bus; a node without that bus shows the halt pattern on the boot LED of
+its board instead (`[boot] led` and `halt`; a node without a board has
+none).
 Builds without `DAGON_BOOT_CRATE` fail, and a boot crate that links
 anything else than DAGON's packages and its trusted extensions with the
 source hash dagon.toml declares does not build. The boot core must fit

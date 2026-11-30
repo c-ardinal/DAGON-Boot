@@ -5,8 +5,9 @@
 //! the state log, picks the APP slot (trial of the pending slot, rollback
 //! after the attempts run out, otherwise the confirmed slot), sets the
 //! watchdog to the confirmed period when the slot is not on trial, and
-//! jumps. With no startable slot it shows the board's halt pattern on its
-//! boot LED (its `dagon_events::Display`) and stays here.
+//! jumps. With no startable slot it serves the session in recovery mode
+//! on its link; a node without the link shows the board's halt pattern on
+//! its boot LED (its `dagon_events::Display`) and stays here.
 //!
 //! Before the log decides, the boot core opens its I2C target link (the
 //! board's DAGON bus, `link.rs` from build.rs) and enters update mode when
@@ -15,8 +16,11 @@
 //! update mode the shared session (`dagon_agent::Agent` as the boot core's
 //! writer, with the same ticking verifier) answers the host until REBOOT
 //! or 60 s without a request, then the node restarts; nothing outside
-//! update mode erases or writes an image. A node without the link opens
-//! no window.
+//! update and recovery mode erases or writes an image. Between the window
+//! and the jump the link stays open but NACKs its address, so the bus is
+//! not held while the core checks signatures; it is closed before the
+//! jump. Recovery mode leaves only on REBOOT. A node without the link
+//! opens no window.
 //!
 //! Images are verified with `dagon_mcu_stm32f401re::PUBKEY` (`DAGON_PUBKEY`
 //! at build time; the public test key only with `DAGON_ALLOW_TEST_KEY=1`).
@@ -37,17 +41,17 @@
 //! pending, it records the rollback. Built for boot core slot A, or B with
 //! `slot-b`.
 #![no_std]
-// The build that measures the boot decision stops after it: the code that
-// starts the app is unused there.
+// A measuring build stops after the step it measures: the code after it
+// is unused there.
 #![cfg_attr(
-    feature = "decide-time",
+    any(feature = "listen-time", feature = "decide-time"),
     allow(unreachable_code, unused_variables, unused_mut)
 )]
 
 use core::panic::PanicInfo;
 
 use cortex_m::peripheral::{DWT, NVIC, SCB};
-use dagon_agent::update_mode::{listen, serve, Stay};
+use dagon_agent::update_mode::{listen, serve_in, Entry, Stay};
 use dagon_agent::writer::BootCore;
 use dagon_agent::{Agent, Config};
 use dagon_boot::BootRun;
@@ -71,7 +75,7 @@ use dagon_mcu_stm32f401re::{iwdg, trial, KindSStore, ERASE_REGIONS, LINKED_SLOT,
 use dagon_mcu_stm32f401re::{PUBKEY, TARGET_TAG};
 use dagon_port::BootSelectS;
 use dagon_proto::max_payload;
-use dagon_proto::payload::{mode, role};
+use dagon_proto::payload::role;
 #[allow(unused_imports)]
 use embassy_stm32::gpio::{Level, Output, Speed};
 use static_cell::StaticCell;
@@ -173,6 +177,7 @@ const CYCLES_PER_US: u32 = SYSCLK_HZ / 1_000_000;
 /// at least once per 32-bit wrap (51 s at 84 MHz). Each read converts the
 /// cycles since the last one with a 32-bit division (one instruction here;
 /// a 64-bit one would link a software divider into the boot core).
+#[derive(Clone)]
 struct Cycles {
     last: u32,
     rem: u32,
@@ -209,27 +214,33 @@ pub fn run<E: Extension>(chain: E, limits: &'static [BootExtension], link_addr: 
     };
     let mut flash = F401Flash::new(p.FLASH);
     // The link first: the listen window counts from the start.
-    if let Some(mut port) = open_link!(p, link_addr, CYCLES_PER_US) {
-        let handed_over = Log::load(&mut flash, &board::LOG)
-            .and_then(|mut l| l.take_stay(&mut flash))
-            == Ok(true);
-        if handed_over {
-            update_mode(port, flash, &mut clock, None)
+    let link = match open_link!(p, link_addr, CYCLES_PER_US) {
+        None => None,
+        Some(mut port) => {
+            let handed_over = Log::load(&mut flash, &board::LOG)
+                .and_then(|mut l| l.take_stay(&mut flash))
+                == Ok(true);
+            if handed_over {
+                update_mode(port, flash, &mut clock, Entry::HandOver, None)
+            }
+            let window = link::LISTEN_WINDOW_MS;
+            let feed = &mut iwdg::feed;
+            if let Some(stay) = listen(&mut port, &mut clock, window, FEED_EVERY_MS, feed) {
+                update_mode(port, flash, &mut clock, Entry::Stay, Some(stay))
+            }
+            #[cfg(feature = "listen-time")]
+            boot_time::hold(
+                &boot_time::DAGON_LISTEN_US,
+                clock.now_us(),
+                iwdg::feed,
+                hold_pause,
+            );
+            // Kept for recovery mode, deaf while the core decides.
+            port.listening(false);
+            Some(port)
         }
-        let window = link::LISTEN_WINDOW_MS;
-        let feed = &mut iwdg::feed;
-        if let Some(stay) = listen(&mut port, &mut clock, window, FEED_EVERY_MS, feed) {
-            update_mode(port, flash, &mut clock, Some(stay))
-        }
-        #[cfg(feature = "listen-time")]
-        boot_time::hold(
-            &boot_time::DAGON_LISTEN_US,
-            clock.now_us(),
-            iwdg::feed,
-            hold_pause,
-        );
-    }
-    let mut chain = compose_boot(chain, clock, limits);
+    };
+    let mut chain = compose_boot(chain, clock.clone(), limits);
     #[cfg(feature = "decide-time")]
     let deciding = DWT::cycle_count();
     let mut boot = BootRun::start(
@@ -274,6 +285,8 @@ pub fn run<E: Extension>(chain: E, limits: &'static [BootExtension], link_addr: 
         Err(MustReset) => SCB::sys_reset(),
     }
     if let Decision::Boot { entry, trial, .. } = decision {
+        // The app finds the link as the reset left it.
+        drop(link);
         if !trial {
             iwdg::set(board::CONFIRMED_WDT_MS);
         }
@@ -281,6 +294,11 @@ pub fn run<E: Extension>(chain: E, limits: &'static [BootExtension], link_addr: 
         Jump.boot(entry)
     }
     boot.halt(&mut chain);
+    // Nothing to start: recovery mode on the link, if the node has one.
+    if let Some(mut port) = link {
+        port.listening(true);
+        update_mode(port, flash, &mut clock, Entry::Recovery, None)
+    }
     #[cfg(boot_led)]
     let led = {
         let off = if board_def::BOOT_LED_ACTIVE_HIGH {
@@ -318,14 +336,16 @@ impl Display for BoardDisplay {
     }
 }
 
-/// Update mode: the boot core's session answers the host over `port`
-/// (first the window's `stay`, if any) until REBOOT or 60 s without a
-/// request; then the node restarts. The store is opened only here, and
-/// the session checks images with [`VERIFIER`], which feeds the watchdog.
+/// Update or recovery mode (`entry`): the boot core's session answers
+/// the host over `port` (first the window's `stay`, if any) until REBOOT
+/// or, entered by STAY or the hand-over, 60 s without a request; then the
+/// node restarts. The store is opened only here, and the session checks
+/// images with [`VERIFIER`], which feeds the watchdog.
 fn update_mode(
     mut port: I2cPort,
     flash: F401Flash<'static>,
     clock: &mut Cycles,
+    entry: Entry,
     stay: Option<Stay>,
 ) -> ! {
     static EVENTS: StaticCell<Published<(), 4>> = StaticCell::new();
@@ -347,7 +367,7 @@ fn update_mode(
             port_kind: port_kind::SELF_BOOT,
             target_tag: checked_tag(TARGET_TAG),
             role: role::NODE,
-            mode: mode::UPDATE,
+            mode: entry.mode(),
             max_payload: max_payload::I2C as u16,
             trial_attempts: TRIAL_ATTEMPTS,
         };
@@ -356,13 +376,14 @@ fn update_mode(
         // this names the resets since the app last started.
         agent.note_reset(dagon_mcu_stm32f401re::reset::peek());
         let first = stay.as_ref();
-        serve(
+        serve_in(
             &mut port,
             &mut agent,
             clock,
             FEED_EVERY_MS,
             &mut iwdg::feed,
             first,
+            entry,
         );
     }
     SCB::sys_reset()

@@ -87,6 +87,13 @@ impl I2cPort {
     fn acknowledge(&self, on: bool) {
         self.regs.cr1().modify(|w| w.set_ack(on));
     }
+
+    /// Whether the own address is answered: off while the boot core
+    /// decides (the hub's requests are NACKed, so the bus is never held
+    /// through a signature check), on again for recovery mode.
+    pub fn listening(&mut self, on: bool) {
+        self.acknowledge(on);
+    }
 }
 
 impl Drop for I2cPort {

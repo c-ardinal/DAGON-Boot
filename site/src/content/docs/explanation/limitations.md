@@ -74,7 +74,7 @@ description: "DAGONの設計上の範囲外、利用者の責任範囲、設計�
 設計の構成要素のうち、コードとの差異があるもの:
 
 <!-- generated from dagon_events::PORTS: DAGON_BLESS=1 cargo test -p dagon-catalog --test docs -->
-- 置換用のトレイトがコードに存在しないポート（括弧内は予定の配置）: `LogStorage`（`dagon_core::LogStorage`）、`Recovery`（`dagon_port::Recovery`）、`Action`（`dagon_host::Action`）
+- 置換用のトレイトがコードに存在しないポート（括弧内は予定の配置）: `Action`（`dagon_host::Action`）
 - `BootRecord`: ファームウェアはブート記録を保存しません。
 - `Sandbox`: 実行時のサンドボックスは存在しません（Service ABI、Entry Gate、Operation Cancellation、Fault Unwind、Lockup Fuse、Reset Cleanup、SandboxArch）。定義の検査と保護マップの生成は実装済みです。
 <!-- end of generated list -->

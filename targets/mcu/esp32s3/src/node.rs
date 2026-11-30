@@ -53,7 +53,7 @@ use dagon_mcu_common::link::Link as DagonLink;
 pub use dagon_node::hooks::BoardExtension;
 pub use dagon_node::hooks::{always, App, AppEvents, Confirm, NodeChain, SelfCheck};
 use dagon_node::hooks::{node_chain, published, run_start, Events, Taken};
-use dagon_port::{BootSelectV, Reset, Watchdog};
+use dagon_port::{BootSelectV, Recovery, Reset, Watchdog};
 use dagon_proto::payload::SlotState;
 use embassy_executor::{SendSpawner, Spawner};
 use embassy_futures::select::{select3, Either3};
@@ -71,7 +71,7 @@ use esp_rtos::embassy::InterruptExecutor;
 use static_cell::StaticCell;
 
 use crate::liveness::{Lease, Liveness, Renewal};
-use crate::rom::{self, Method, Step};
+use crate::rom::{self, RomEntry, Step};
 use crate::serve::{self, Next, Then};
 use crate::store::{EspStore, Otadata};
 use crate::trial::TrialWatchdog;
@@ -303,11 +303,35 @@ impl Otadata for EspBootSelect<'_, '_> {
     }
 }
 
-/// What ENTER_ROM needs besides the RWDT: the super watchdog and the board
-/// (method 2).
+/// What ENTER_ROM's steps run on: both watchdogs and the board (method
+/// 2). DAGON's `Recovery` paths are [`RomEntry`] over it.
 struct RomBoard {
     swd: Swd,
     board: &'static mut dyn BoardDef,
+    wdt: &'static RefCell<Wdt>,
+}
+
+impl rom::Steps for RomBoard {
+    fn pmic(&self) -> bool {
+        self.board.pmic_download_supported()
+    }
+
+    fn run(&mut self, step: Step) {
+        match step {
+            Step::StopWatchdogs => {
+                self.wdt.borrow_mut().inner().stop();
+                // `Swd::disable` turns the super watchdog's auto-feed on.
+                self.swd.disable();
+            }
+            Step::ForceDownloadBoot => {
+                LPWR::regs()
+                    .option1()
+                    .modify(|_, w| w.force_download_boot().set_bit());
+            }
+            Step::PmicDownload => self.board.pmic_download(),
+            Step::Reset => {}
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -345,7 +369,7 @@ struct Link {
     session: dagon_conform::node::Session,
     uart: links::Uart,
     usb: links::UsbCdc,
-    board: RomBoard,
+    board: RomEntry<RomBoard>,
     lease: Lease,
 }
 
@@ -414,10 +438,11 @@ impl Link {
         if !run_start(&mut agent, taken, board, start.confirm) {
             wdt.borrow_mut().end_trial();
         }
-        let board = RomBoard {
+        let board = RomEntry(RomBoard {
             swd: rtc.swd,
             board: p.board,
-        };
+            wdt,
+        });
         let uart = links::Uart::new(p.uart.into_async());
         let usb = links::UsbCdc::new(UsbSerialJtag::new(p.usb_device).into_async());
         Some(Self {
@@ -516,8 +541,7 @@ impl Link {
     ) -> Option<(usize, Then)> {
         let max = dagon_proto::max_payload::UART;
         let mut rom_reply = [0u8; rom::REPLY_LEN];
-        let pmic = self.board.board.pmic_download_supported();
-        if let Some((n, method)) = rom::enter_rom_request(frame, max, pmic, &mut rom_reply) {
+        if let Some((n, method)) = rom::enter_rom_request(frame, max, &self.board, &mut rom_reply) {
             out[..n].copy_from_slice(&rom_reply[..n]);
             return Some((n, method.map_or(Then::Nothing, Then::Rom)));
         }
@@ -547,7 +571,7 @@ impl Link {
     async fn after_reply(&mut self, next: Next) -> u32 {
         match next {
             Next::Stay => 0,
-            Next::EnterRom(m) => enter_rom(m, &mut self.board, self.wdt.borrow_mut().inner()),
+            Next::EnterRom(m) => enter_rom(m, &mut self.board),
             Next::RomReplyLost => {
                 ROM_REPLY_LOST.fetch_add(1, Ordering::Relaxed);
                 0
@@ -618,25 +642,10 @@ fn copy(req: &mut [u8; MAX_UART_FRAME], f: &[u8]) -> usize {
     n
 }
 
-/// Runs [`rom::steps`] after the reply has been sent: watchdogs off, the
-/// method, then a software reset (into the ROM loader if the method took,
-/// otherwise back into the agent).
-fn enter_rom(method: Method, board: &mut RomBoard, rwdt: &mut RtcWatchdog) -> ! {
-    for step in rom::steps(method) {
-        match step {
-            Step::StopWatchdogs => {
-                rwdt.stop();
-                // `Swd::disable` turns the super watchdog's auto-feed on.
-                board.swd.disable();
-            }
-            Step::ForceDownloadBoot => {
-                LPWR::regs()
-                    .option1()
-                    .modify(|_, w| w.force_download_boot().set_bit());
-            }
-            Step::PmicDownload => board.board.pmic_download(),
-            Step::Reset => break,
-        }
-    }
+/// Enters `method` through the `Recovery` port after the reply has been
+/// sent (watchdogs off, the method), then resets: into the ROM loader if
+/// the method took, otherwise back into the agent.
+fn enter_rom(method: u8, paths: &mut impl Recovery) -> ! {
+    paths.enter(method);
     esp_hal::system::software_reset()
 }

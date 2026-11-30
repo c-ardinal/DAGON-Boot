@@ -2,7 +2,8 @@
 //!
 //! Node side: [`Flash`], [`Link`] (with [`LinkKind`], [`LinkError`],
 //! [`Reconnect`], [`NO_ADDR`]), [`Reset`], boot selection ([`BootSelectS`]
-//! for kind S, [`BootSelectV`] for kind V), [`Watchdog`].
+//! for kind S, [`BootSelectV`] for kind V), [`Watchdog`], [`Recovery`]
+//! (with [`AlsoRecovery`]).
 //! Hub side: [`StreamPort`], [`I2cBus`], [`SubControl`], and [`NodeLink`]
 //! for each link the relay reaches other nodes over (with its HELLO frames,
 //! [`hello_request`], [`hello_answer`] and [`hello_reply`]).
@@ -19,10 +20,12 @@
 #![no_std]
 #![allow(async_fn_in_trait)]
 
+mod recovery;
 mod relay_link;
 mod slot_store;
 pub mod timeout;
 
+pub use recovery::{AlsoRecovery, Recovery};
 pub use relay_link::{Addressing, RecoveryTargetDef, RelayLinkDef};
 pub use slot_store::{SlotStore, StoreError};
 

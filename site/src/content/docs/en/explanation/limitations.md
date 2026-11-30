@@ -74,7 +74,7 @@ Values:
 Parts of the design the code lacks, in whole or in part:
 
 <!-- generated from dagon_events::PORTS: DAGON_BLESS=1 cargo test -p dagon-catalog --test docs -->
-- Ports with no trait in the code (where it is to go): `LogStorage` (`dagon_core::LogStorage`), `Recovery` (`dagon_port::Recovery`), `Action` (`dagon_host::Action`)
+- Ports with no trait in the code (where it is to go): `Action` (`dagon_host::Action`)
 - `BootRecord`: The firmware writes no boot record.
 - `Sandbox`: There is no sandbox at run time (Service ABI, Entry Gate, Operation Cancellation, Fault Unwind, Lockup Fuse, Reset Cleanup, SandboxArch). Definitions are checked and protection maps are generated.
 <!-- end of generated list -->

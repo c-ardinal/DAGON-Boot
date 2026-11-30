@@ -232,7 +232,7 @@ pub const PORTS: &[Port] = &[
         TrustedOnly,
         "",
         &[],
-        Planned("dagon_core::LogStorage"),
+        Has(&["dagon_core::LogStorage"]),
     ),
     port(
         "Recovery",
@@ -241,7 +241,7 @@ pub const PORTS: &[Port] = &[
         Additive,
         "an extension adds a path, never removes DAGON's",
         &[S::Return, S::Transport, S::Time, S::Memory],
-        Planned("dagon_port::Recovery"),
+        Has(&["dagon_port::Recovery"]),
     ),
     port(
         "Diagnostics",

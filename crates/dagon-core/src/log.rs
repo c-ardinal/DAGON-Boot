@@ -1,5 +1,6 @@
 //! State log: a pure fold of records into [`LogState`], plus loading the
-//! newest valid face from flash and appending records to it. A log holds
+//! newest valid face from its [`LogStorage`] (DAGON's: the flash at a
+//! [`LogLayout`]) and appending records to it. A log holds
 //! the records of the APP slots and of the boot core slots; each target is
 //! folded on its own ([`Log::state`], [`Log::core`]), so an MCU keeps both
 //! in one face pair or in two.
@@ -261,6 +262,73 @@ pub struct LogLayout {
     pub face_len: u32,
 }
 
+/// Where the state log lives (port `LogStorage`): two faces, 0 and 1, of
+/// [`LogStorage::face_len`] bytes each on the medium `M`, addressed by
+/// the byte offset from a face's start. [`Log`] reads and writes the
+/// medium only through it.
+///
+/// The log writes each face header ([`FACE_HEADER_SIZE`] bytes, offset 0)
+/// and record ([`RECORD_SIZE`] bytes, at the offsets after it) whole,
+/// once between erases of the face, the header last; the write unit is
+/// the medium's, within them. A write cut short must read back as erased
+/// or failing its CRC, and an erased record as erased ([`Record::is_erased`]),
+/// so a power cut leaves the log its last whole write.
+///
+/// DAGON's is [`LogLayout`] over a [`Flash`]: the faces at the MCU
+/// definition's flash addresses. A storage is kept in the [`Log`] (so it
+/// is `Copy`, a description of where the faces are) and handed the medium
+/// on each call, as the log is handed the flash.
+pub trait LogStorage<M: ?Sized> {
+    /// Bytes in one face: its header and its records.
+    fn face_len(&self) -> u32;
+    /// Reads `buf.len()` bytes at `offset` of face `face`.
+    fn read(
+        &self,
+        medium: &mut M,
+        face: usize,
+        offset: u32,
+        buf: &mut [u8],
+    ) -> Result<(), FlashError>;
+    /// Erases face `face` whole.
+    fn erase(&self, medium: &mut M, face: usize) -> Result<(), FlashError>;
+    /// Writes `data` at `offset` of face `face`, erased there.
+    fn write(
+        &self,
+        medium: &mut M,
+        face: usize,
+        offset: u32,
+        data: &[u8],
+    ) -> Result<(), FlashError>;
+}
+
+/// DAGON's: face `i` is the `face_len` bytes of the flash at `faces[i]`.
+impl<F: Flash + ?Sized> LogStorage<F> for LogLayout {
+    fn face_len(&self) -> u32 {
+        self.face_len
+    }
+    fn read(
+        &self,
+        flash: &mut F,
+        face: usize,
+        offset: u32,
+        buf: &mut [u8],
+    ) -> Result<(), FlashError> {
+        flash.read(self.faces[face] + offset, buf)
+    }
+    fn erase(&self, flash: &mut F, face: usize) -> Result<(), FlashError> {
+        flash.erase(self.faces[face], self.face_len)
+    }
+    fn write(
+        &self,
+        flash: &mut F,
+        face: usize,
+        offset: u32,
+        data: &[u8],
+    ) -> Result<(), FlashError> {
+        flash.write(self.faces[face] + offset, data)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogError {
     Flash(FlashError),
@@ -276,9 +344,11 @@ impl From<FlashError> for LogError {
     }
 }
 
-/// The active log face and its folded state.
+/// The active log face and its folded state, in the [`LogStorage`] `S`
+/// (DAGON's flash layout by default). Each call takes the storage's medium
+/// (the flash), never keeping it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Log {
+pub struct Log<S = LogLayout> {
     /// The APP slots.
     pub state: LogState,
     /// The boot core slots (empty in a log that holds no boot core records).
@@ -291,24 +361,29 @@ pub struct Log {
     /// first write (PEERS_KEPT).
     pub peers: PeerLog,
     pub generation: u32,
-    layout: LogLayout,
-    /// Index of the active face in `layout.faces`.
+    storage: S,
+    /// Bytes of each face (`storage.face_len()` when loaded).
+    face_len: u32,
+    /// Index of the active face (0 or 1).
     face: usize,
-    /// Address of the next erased record, `None` when the face must be
-    /// compacted before the next append.
+    /// Offset in the active face of the next erased record, `None` when
+    /// the face must be compacted before the next append.
     next: Option<u32>,
     next_seq: u32,
 }
 
-impl Log {
+impl<S: Copy> Log<S> {
     /// Picks the face with a valid header and the largest generation, then
     /// folds its records up to the first erased one. A record failing its CRC
     /// ends the scan.
-    pub fn load<F: Flash>(flash: &mut F, layout: &LogLayout) -> Result<Log, LogError> {
+    pub fn load<M: ?Sized>(medium: &mut M, storage: &S) -> Result<Self, LogError>
+    where
+        S: LogStorage<M>,
+    {
         let mut best: Option<(usize, u32)> = None;
-        for (i, &face) in layout.faces.iter().enumerate() {
+        for i in 0..2 {
             let mut h = [0u8; FACE_HEADER_SIZE];
-            flash.read(face, &mut h)?;
+            storage.read(medium, i, 0, &mut h)?;
             if let Ok(fh) = FaceHeader::parse(&h) {
                 if best.is_none_or(|(_, g)| fh.generation > g) {
                     best = Some((i, fh.generation));
@@ -316,24 +391,13 @@ impl Log {
             }
         }
         let (face, generation) = best.ok_or(LogError::NoValidFace)?;
-        let mut log = Log {
-            state: LogState::default(),
-            core: LogState::default(),
-            update_stay: false,
-            peers: PeerLog::new(false),
-            generation,
-            layout: *layout,
-            face,
-            next: None,
-            next_seq: 1,
-        };
-        let face_end = log.face_end();
-        let mut addr = layout.faces[face] + FACE_HEADER_SIZE as u32;
-        while addr + RECORD_SIZE as u32 <= face_end {
+        let mut log = Log::empty(storage, storage.face_len(), face, generation);
+        let mut at = FACE_HEADER_SIZE as u32;
+        while at + RECORD_SIZE as u32 <= log.face_len {
             let mut b = [0u8; RECORD_SIZE];
-            flash.read(addr, &mut b)?;
+            storage.read(medium, face, at, &mut b)?;
             if Record::is_erased(&b) {
-                log.next = Some(addr);
+                log.next = Some(at);
                 break;
             }
             let Ok(r) = Record::parse(&b) else {
@@ -345,21 +409,40 @@ impl Log {
             };
             log.fold(&r);
             log.next_seq = log.next_seq.max(r.seq.wrapping_add(1));
-            addr += RECORD_SIZE as u32;
+            at += RECORD_SIZE as u32;
         }
         Ok(log)
+    }
+
+    /// An empty log on face `face`, full until `next` is set.
+    fn empty(storage: &S, face_len: u32, face: usize, generation: u32) -> Self {
+        Log {
+            state: LogState::default(),
+            core: LogState::default(),
+            update_stay: false,
+            peers: PeerLog::new(false),
+            generation,
+            storage: *storage,
+            face_len,
+            face,
+            next: None,
+            next_seq: 1,
+        }
     }
 
     /// [`Log::load`], or, only when neither face has a valid header, a new
     /// empty log in face 0 (erased, generation 1): what recovery mode
     /// writes into when the log itself was lost. A flash error is returned
     /// as it is, never taken as leave to erase.
-    pub fn load_or_create<F: Flash>(flash: &mut F, layout: &LogLayout) -> Result<Log, LogError> {
-        match Log::load(flash, layout) {
+    pub fn load_or_create<M: ?Sized>(medium: &mut M, storage: &S) -> Result<Self, LogError>
+    where
+        S: LogStorage<M>,
+    {
+        match Log::load(medium, storage) {
             Err(LogError::NoValidFace) => {
-                flash.erase(layout.faces[0], layout.face_len)?;
-                flash.write(layout.faces[0], &FaceHeader { generation: 1 }.to_bytes())?;
-                Log::load(flash, layout)
+                storage.erase(medium, 0)?;
+                storage.write(medium, 0, 0, &FaceHeader { generation: 1 }.to_bytes())?;
+                Log::load(medium, storage)
             }
             other => other,
         }
@@ -371,93 +454,98 @@ impl Log {
     /// the records go in, and the face header (generation 1) is written
     /// last, so a cut creation leaves no valid face and is simply redone.
     /// The boot core rebuilds a lost log this way ([`crate::boot::rebuild`]).
-    pub fn create<F: Flash>(
-        flash: &mut F,
-        layout: &LogLayout,
+    pub fn create<M: ?Sized>(
+        medium: &mut M,
+        storage: &S,
         records: impl IntoIterator<Item = (u8, SlotRef)>,
-    ) -> Result<Log, LogError> {
-        match Log::load(flash, layout) {
+    ) -> Result<Self, LogError>
+    where
+        S: LogStorage<M>,
+    {
+        match Log::load(medium, storage) {
             Err(LogError::NoValidFace) => {}
             other => return other,
         }
-        let face = layout.faces[0];
-        flash.erase(face, layout.face_len)?;
-        let mut log = Log {
-            state: LogState::default(),
-            core: LogState::default(),
-            update_stay: false,
-            peers: PeerLog::new(false),
-            generation: 1,
-            layout: *layout,
-            face: 0,
-            next: Some(face + FACE_HEADER_SIZE as u32),
-            next_seq: 1,
-        };
+        storage.erase(medium, 0)?;
+        let mut log = Log::empty(storage, storage.face_len(), 0, 1);
+        log.next = Some(FACE_HEADER_SIZE as u32);
         for (kind, at) in records {
-            log.append_in_place(flash, target::APP, kind, at, reason::NONE)?;
+            log.append_in_place(medium, target::APP, kind, at, reason::NONE)?;
         }
-        flash.write(face, &FaceHeader { generation: 1 }.to_bytes())?;
-        Log::load(flash, layout)
+        storage.write(medium, 0, 0, &FaceHeader { generation: 1 }.to_bytes())?;
+        Log::load(medium, storage)
     }
 
     /// Appends one APP record and folds it into `state`, compacting into the
     /// other face first when this one cannot take it.
-    pub fn append<F: Flash>(
+    pub fn append<M: ?Sized>(
         &mut self,
-        flash: &mut F,
+        medium: &mut M,
         kind: u8,
         at: SlotRef,
         reason: u8,
-    ) -> Result<(), LogError> {
-        self.append_for(flash, target::APP, kind, at, reason)
+    ) -> Result<(), LogError>
+    where
+        S: LogStorage<M>,
+    {
+        self.append_for(medium, target::APP, kind, at, reason)
     }
 
     /// Appends one boot core record and folds it into `core`, as
     /// [`Log::append`].
-    pub fn append_core<F: Flash>(
+    pub fn append_core<M: ?Sized>(
         &mut self,
-        flash: &mut F,
+        medium: &mut M,
         kind: u8,
         at: SlotRef,
         reason: u8,
-    ) -> Result<(), LogError> {
-        self.append_for(flash, target::BOOTCORE, kind, at, reason)
+    ) -> Result<(), LogError>
+    where
+        S: LogStorage<M>,
+    {
+        self.append_for(medium, target::BOOTCORE, kind, at, reason)
     }
 
     /// Appends one record of target `t` into the room the active face has,
     /// never compacting (never erasing): `LogError::Full` when it has none.
     /// The boot path writes this way, so no erase runs under a trial
     /// watchdog; [`Log::reserve`] made the room before the trial began.
-    pub fn append_in_place<F: Flash>(
+    pub fn append_in_place<M: ?Sized>(
         &mut self,
-        flash: &mut F,
+        medium: &mut M,
         t: u8,
         kind: u8,
         at: SlotRef,
         reason: u8,
-    ) -> Result<(), LogError> {
-        let addr = self.next.ok_or(LogError::Full)?;
+    ) -> Result<(), LogError>
+    where
+        S: LogStorage<M>,
+    {
+        let off = self.next.ok_or(LogError::Full)?;
         let r = self.record(t, kind, at, reason);
-        flash.write(addr, &r.to_bytes())?;
+        self.storage.write(medium, self.face, off, &r.to_bytes())?;
         self.fold(&r);
-        self.advance(addr);
+        self.advance(off);
         Ok(())
     }
 
     /// Records the active face still takes.
     pub fn room(&self) -> u32 {
         self.next
-            .map_or(0, |a| (self.face_end() - a) / RECORD_SIZE as u32)
+            .map_or(0, |a| (self.face_len - a) / RECORD_SIZE as u32)
     }
 
     /// Makes the active face take `records` more records without
     /// compacting, compacting now (outside any trial) when it would not.
     /// The agent calls it before it sets an image pending.
-    pub fn reserve<F: Flash>(&mut self, flash: &mut F, records: u32) -> Result<(), LogError> {
+    pub fn reserve<M: ?Sized>(&mut self, medium: &mut M, records: u32) -> Result<(), LogError>
+    where
+        S: LogStorage<M>,
+    {
         if self.room() >= records {
             return Ok(());
         }
-        self.compact(flash)?;
+        self.compact(medium)?;
         if self.room() >= records {
             Ok(())
         } else {
@@ -470,23 +558,29 @@ impl Log {
     /// trials) and [`STAY_ROOM`], compacting now when the face lacks it
     /// (the app runs, no trial is waiting), then appends UPDATE_STAY. A
     /// stay already unconsumed is left as it is.
-    pub fn request_stay<F: Flash>(&mut self, flash: &mut F, keep: u32) -> Result<(), LogError> {
+    pub fn request_stay<M: ?Sized>(&mut self, medium: &mut M, keep: u32) -> Result<(), LogError>
+    where
+        S: LogStorage<M>,
+    {
         if self.update_stay {
             return Ok(());
         }
-        self.reserve(flash, keep + STAY_ROOM)?;
-        self.append_marker(flash, kind::UPDATE_STAY)
+        self.reserve(medium, keep + STAY_ROOM)?;
+        self.append_marker(medium, kind::UPDATE_STAY)
     }
 
     /// The boot core's start: `Ok(true)` when an UPDATE_STAY was waiting,
     /// now consumed by an UPDATE_DONE written into the room the app made
     /// for it. Never compacts or erases: a face without room is
     /// `LogError::Full` and the stay stays unconsumed.
-    pub fn take_stay<F: Flash>(&mut self, flash: &mut F) -> Result<bool, LogError> {
+    pub fn take_stay<M: ?Sized>(&mut self, medium: &mut M) -> Result<bool, LogError>
+    where
+        S: LogStorage<M>,
+    {
         if !self.update_stay {
             return Ok(false);
         }
-        self.append_marker(flash, kind::UPDATE_DONE)?;
+        self.append_marker(medium, kind::UPDATE_DONE)?;
         Ok(true)
     }
 
@@ -496,18 +590,21 @@ impl Log {
     /// runs, no boot is waiting). `Ok(false)`, nothing written, for a
     /// peer already recorded and for a log that holds as many as it can
     /// ([`PeerLog::is_full`]: it then states nothing about the others).
-    pub fn note_peer<F: Flash>(
+    pub fn note_peer<M: ?Sized>(
         &mut self,
-        flash: &mut F,
+        medium: &mut M,
         p: Peer,
         keep: u32,
-    ) -> Result<bool, LogError> {
+    ) -> Result<bool, LogError>
+    where
+        S: LogStorage<M>,
+    {
         if self.peers.has(p) || self.peers.is_full() {
             return Ok(false);
         }
-        self.reserve(flash, keep + 1)?;
+        self.reserve(medium, keep + 1)?;
         self.append_in_place(
-            flash,
+            medium,
             target::APP,
             kind::PEER_SEEN,
             peer_ref(p),
@@ -518,26 +615,32 @@ impl Log {
 
     /// Appends a node-wide record (UPDATE_STAY, UPDATE_DONE, PEERS_KEPT) in
     /// place.
-    fn append_marker<F: Flash>(&mut self, flash: &mut F, k: u8) -> Result<(), LogError> {
-        self.append_in_place(flash, target::APP, k, NO_SLOT, reason::NONE)
+    fn append_marker<M: ?Sized>(&mut self, medium: &mut M, k: u8) -> Result<(), LogError>
+    where
+        S: LogStorage<M>,
+    {
+        self.append_in_place(medium, target::APP, k, NO_SLOT, reason::NONE)
     }
 
-    fn append_for<F: Flash>(
+    fn append_for<M: ?Sized>(
         &mut self,
-        flash: &mut F,
+        medium: &mut M,
         t: u8,
         kind: u8,
         at: SlotRef,
         reason: u8,
-    ) -> Result<(), LogError> {
+    ) -> Result<(), LogError>
+    where
+        S: LogStorage<M>,
+    {
         if self.next.is_none() {
-            self.compact(flash)?;
+            self.compact(medium)?;
         }
-        let addr = self.next.ok_or(LogError::Full)?;
+        let off = self.next.ok_or(LogError::Full)?;
         let r = self.record(t, kind, at, reason);
-        flash.write(addr, &r.to_bytes())?;
+        self.storage.write(medium, self.face, off, &r.to_bytes())?;
         self.fold(&r);
-        self.advance(addr);
+        self.advance(off);
         Ok(())
     }
 
@@ -558,10 +661,6 @@ impl Log {
         }
     }
 
-    fn face_end(&self) -> u32 {
-        self.layout.faces[self.face] + self.layout.face_len
-    }
-
     fn record(&self, t: u8, kind: u8, at: SlotRef, reason: u8) -> Record {
         Record {
             kind,
@@ -574,63 +673,69 @@ impl Log {
         }
     }
 
-    /// Moves past the record just written at `addr`.
-    fn advance(&mut self, addr: u32) {
+    /// Moves past the record just written at offset `off`.
+    fn advance(&mut self, off: u32) {
         self.next_seq = self.next_seq.wrapping_add(1);
-        let after = addr + RECORD_SIZE as u32;
-        self.next = (after + RECORD_SIZE as u32 <= self.face_end()).then_some(after);
+        let after = off + RECORD_SIZE as u32;
+        self.next = (after + RECORD_SIZE as u32 <= self.face_len).then_some(after);
     }
 
     /// Copies the folded state into the other face and makes it active. On
     /// any error the log stays on the current face, so a retry never erases
     /// the only valid face.
-    fn compact<F: Flash>(&mut self, flash: &mut F) -> Result<(), LogError> {
+    fn compact<M: ?Sized>(&mut self, medium: &mut M) -> Result<(), LogError>
+    where
+        S: LogStorage<M>,
+    {
         let old = *self;
-        let result = self.copy_to_other_face(flash);
+        let result = self.copy_to_other_face(medium);
         if result.is_err() {
             *self = old;
         }
         result
     }
 
-    fn copy_to_other_face<F: Flash>(&mut self, flash: &mut F) -> Result<(), LogError> {
+    fn copy_to_other_face<M: ?Sized>(&mut self, medium: &mut M) -> Result<(), LogError>
+    where
+        S: LogStorage<M>,
+    {
         let carried = [(target::BOOTCORE, self.core), (target::APP, self.state)];
         let stay = self.update_stay;
         let peers = self.peers;
         let generation = self.generation.wrapping_add(1);
         self.face ^= 1;
-        let face = self.layout.faces[self.face];
-        flash.erase(face, self.layout.face_len)?;
-        self.next = Some(face + FACE_HEADER_SIZE as u32);
+        self.storage.erase(medium, self.face)?;
+        self.next = Some(FACE_HEADER_SIZE as u32);
         self.state = LogState::default();
         self.core = LogState::default();
         self.update_stay = false;
         self.peers = PeerLog::new(false);
         for (t, s) in carried {
             for (kind, at, why) in s.carry() {
-                let addr = self.next.ok_or(LogError::Full)?;
+                let off = self.next.ok_or(LogError::Full)?;
                 let r = self.record(t, kind, at, why);
-                flash.write(addr, &r.to_bytes())?;
+                self.storage.write(medium, self.face, off, &r.to_bytes())?;
                 self.fold(&r);
-                self.advance(addr);
+                self.advance(off);
             }
         }
         if stay {
-            self.append_marker(flash, kind::UPDATE_STAY)?;
+            self.append_marker(medium, kind::UPDATE_STAY)?;
         }
         if peers.kept {
-            self.append_marker(flash, kind::PEERS_KEPT)?;
+            self.append_marker(medium, kind::PEERS_KEPT)?;
         }
         for p in peers.peers() {
             self.append_in_place(
-                flash,
+                medium,
                 target::APP,
                 kind::PEER_SEEN,
                 peer_ref(*p),
                 reason::NONE,
             )?;
         }
-        flash.write(face, &FaceHeader { generation }.to_bytes())?;
+        let header = FaceHeader { generation }.to_bytes();
+        self.storage.write(medium, self.face, 0, &header)?;
         self.generation = generation;
         Ok(())
     }
@@ -800,7 +905,8 @@ mod tests {
                 ..LogState::default()
             },
             generation: 1,
-            layout,
+            storage: layout,
+            face_len: layout.face_len,
             face: 0,
             next: None,
             next_seq: 5,
@@ -1001,6 +1107,95 @@ mod tests {
         assert_eq!(after.state.reverted, Some(b));
         assert_eq!((after.state.pending, after.state.attempts), (Some(a2), 1));
         assert_eq!(after.core.reverted, Some(core_a2));
+    }
+
+    /// A storage other than flash: two faces in RAM, the medium; the
+    /// storage only knows their length and counts the erases.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct InRam {
+        face_len: u32,
+    }
+
+    struct Faces {
+        bytes: [std::vec::Vec<u8>; 2],
+        erases: usize,
+    }
+
+    impl LogStorage<Faces> for InRam {
+        fn face_len(&self) -> u32 {
+            self.face_len
+        }
+        fn read(
+            &self,
+            m: &mut Faces,
+            face: usize,
+            at: u32,
+            buf: &mut [u8],
+        ) -> Result<(), FlashError> {
+            buf.copy_from_slice(&m.bytes[face][at as usize..][..buf.len()]);
+            Ok(())
+        }
+        fn erase(&self, m: &mut Faces, face: usize) -> Result<(), FlashError> {
+            m.erases += 1;
+            m.bytes[face].fill(0xFF);
+            Ok(())
+        }
+        fn write(
+            &self,
+            m: &mut Faces,
+            face: usize,
+            at: u32,
+            data: &[u8],
+        ) -> Result<(), FlashError> {
+            m.bytes[face][at as usize..][..data.len()].copy_from_slice(data);
+            Ok(())
+        }
+    }
+
+    /// The log runs over any storage: the same appends over RAM faces and
+    /// over flash at a layout leave the same bytes in each face, through
+    /// a compaction, and the RAM log loads back to the same state.
+    #[test]
+    fn the_log_runs_over_a_storage_other_than_flash() {
+        let face_len = FACE_HEADER_SIZE as u32 + 4 * RECORD_SIZE as u32;
+        let layout = LogLayout {
+            faces: [0, face_len],
+            face_len,
+        };
+        let ram = InRam { face_len };
+        let mut faces = Faces {
+            bytes: [
+                std::vec![0xFF; face_len as usize],
+                std::vec![0xFF; face_len as usize],
+            ],
+            erases: 0,
+        };
+        let mut flash = Tiny(std::vec![0xFF; 2 * face_len as usize]);
+        let a = SlotRef::of(&rec(kind::PROVISION, 0));
+        let b = SlotRef::of(&rec(kind::SLOT_PENDING, 1));
+        let records = [(kind::PROVISION, a)];
+        let mut in_ram: Log<InRam> = Log::create(&mut faces, &ram, records).unwrap();
+        let mut on_flash = Log::create(&mut flash, &layout, records).unwrap();
+        for (k, at) in [
+            (kind::CONFIRMED, a),
+            (kind::SLOT_PENDING, b),
+            (kind::BOOT_ATTEMPT, b),
+            (kind::BOOT_ATTEMPT, b),
+        ] {
+            in_ram.append(&mut faces, k, at, reason::NONE).unwrap();
+            on_flash.append(&mut flash, k, at, reason::NONE).unwrap();
+        }
+        // The face took four records: the last append compacted.
+        assert_eq!(faces.erases, 2);
+        assert_eq!((in_ram.face, in_ram.generation), (1, 2));
+        assert_eq!(
+            [&faces.bytes[0][..], &faces.bytes[1][..]],
+            [&flash.0[..face_len as usize], &flash.0[face_len as usize..]]
+        );
+        let back = Log::load(&mut faces, &ram).unwrap();
+        assert_eq!(back, in_ram);
+        assert_eq!((back.state, back.room()), (on_flash.state, on_flash.room()));
+        assert_eq!((back.state.pending, back.state.attempts), (Some(b), 2));
     }
 
     /// A log in two faces of `records` records each, as a first write

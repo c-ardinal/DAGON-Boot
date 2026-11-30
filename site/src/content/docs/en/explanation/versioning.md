@@ -244,6 +244,32 @@ docs: <no release>
 - Nothing is pushed, tagged on the remote or published without the
   maintainers' OK.
 
+## Documentation of each release
+
+The public site carries the latest documentation and, beside it, the documentation of each CLI release.
+
+- A version is a CLI release (a `cli-v<x.y.z>` tag). Pre-releases (`-rc.N`) and the tags of
+  other components get none: the CLI release is what users install, and the documentation is
+  written for that CLI.
+- The latest is the last commit of `main`, at `<site>/doc/`. Each release is at
+  `<site>/v<x.y.z>/doc/`, with its Rust API at its own `doc/api/`. The list of releases is
+  `<site>/versions.json` (newest first, without the latest).
+- The version list in the header switches between them. It opens the same page in the chosen
+  version, or that version's top page in the same language when the page is not there.
+- A version's pages are that tag's `site/src/content` as committed. Its generated reference
+  pages are the ones committed at that tag and are not regenerated. Its Rust API is built from
+  that tag's sources with that tag's toolchain. The site around the pages (Astro configuration, components, packages) is the
+  current one, so every version shows the same header and the same list of versions.
+- Each version has its own `llms.txt`. The `llms.txt` at the site root lists only the latest pages and
+  names each release's `llms.txt`; `<site>/v<x.y.z>/llms.txt` lists only that release's pages.
+- The DAGON Console demo is only the latest; every version links `<site>/demo/`.
+- The publishing workflow (`.github/workflows/pages.yml`) rebuilds every version on each run, so
+  a new tag is published by the next run. CI builds each release's pages with the current site,
+  so a site change that an older release's pages cannot build with fails there.
+  `python site/scripts/pages.py --site site/dist` checks that every version's pages, the version
+  list and each version's `llms.txt` agree.
+- The build steps are kept in `site/scripts/versions.py`.
+
 ## Compatibility between components
 
 Two components work together when, for every contract they both use, they

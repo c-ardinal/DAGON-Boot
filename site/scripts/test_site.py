@@ -13,6 +13,7 @@ import examples  # noqa: E402
 import gen  # noqa: E402
 import llms  # noqa: E402
 import pages  # noqa: E402
+import versions  # noqa: E402
 
 ROOT = gen.ROOT
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -148,6 +149,48 @@ class Llms(unittest.TestCase):
         self.assertIn("https://example.invalid/site/doc/getting-started/install/", text)
         self.assertIn("https://example.invalid/site/doc/en/getting-started/install/", text)
 
+    def test_a_release_names_its_own_pages_and_the_one_demo(self):
+        text = llms.render("https://example.invalid/site/", version="0.1.0")
+        self.assertIn("https://example.invalid/site/v0.1.0/doc/getting-started/install/", text)
+        self.assertIn("https://example.invalid/site/v0.1.0/doc/en/getting-started/install/", text)
+        self.assertIn("(https://example.invalid/site/demo/)", text)
+        self.assertNotIn("https://example.invalid/site/doc/", text)
+
+    def test_the_latest_names_each_release(self):
+        text = llms.render("https://example.invalid/site", versions=["0.2.0", "0.1.0"])
+        self.assertIn("(https://example.invalid/site/v0.2.0/llms.txt)", text)
+        self.assertIn("(https://example.invalid/site/v0.1.0/llms.txt)", text)
+        self.assertNotIn("/v0.1.0/doc/", llms.render("https://example.invalid/site"))
+
+
+class Versions(unittest.TestCase):
+    def test_only_cli_releases_newest_first(self):
+        tags = ["cli-v0.1.0", "cli-v0.1.0-rc.1", "cli-v0.10.0", "cli-v0.2.0", "boot-v1.0.0", "cli-v0.2.0-rc.2", "cli-v1.0"]
+        self.assertEqual(versions.released(tags), ["0.10.0", "0.2.0", "0.1.0"])
+        self.assertEqual(versions.manifest([]), {"versions": []})
+
+    def test_a_release_keeps_its_pages_and_takes_the_current_site_around_them(self):
+        with tempfile.TemporaryDirectory() as d:
+            src, dst = pathlib.Path(d, "now"), pathlib.Path(d, "tag")
+            for root, text in ((src, "now"), (dst, "tag")):
+                (root / "src" / "content" / "docs").mkdir(parents=True)
+                (root / "src" / "content" / "docs" / "index.md").write_text(text, encoding="utf-8")
+                (root / "astro.config.mjs").write_text(text, encoding="utf-8")
+            (src / "src" / "components").mkdir()
+            (src / "src" / "components" / "X.astro").write_text("now", encoding="utf-8")
+            for skipped in ("node_modules", "dist", f"{versions.BUILDING}cli-v0.1.0-x"):
+                (src / skipped).mkdir()
+            versions.framework(src, dst)
+            self.assertEqual((dst / "src" / "content" / "docs" / "index.md").read_text(encoding="utf-8"), "tag")
+            self.assertEqual((dst / "astro.config.mjs").read_text(encoding="utf-8"), "now")
+            self.assertTrue((dst / "src" / "components" / "X.astro").is_file())
+            self.assertEqual(sorted(p.name for p in dst.iterdir()), ["astro.config.mjs", "src"])
+
+    def test_the_workflows_build_and_check_every_release(self):
+        pages_yml = (ROOT / ".github" / "workflows" / "pages.yml").read_text(encoding="utf-8")
+        for step in ("versions.py manifest site/dist/versions.json", "versions.py build", "pages.py --site site/dist", "fetch-depth: 0"):
+            self.assertIn(step, pages_yml)
+
 
 class Examples(unittest.TestCase):
     def test_site_examples_parse(self):
@@ -180,6 +223,37 @@ class BuiltPages(unittest.TestCase):
             (root / "assets" / "index-x.js").write_bytes(b'devHub(new URLSearchParams("sim")); "Claude Code"')
             self.assertEqual(len(pages.served_problems(root)), 3)
             self.assertEqual(len(pages.demo_problems(root)), 1)
+
+    def built_site(self, root, found=("0.2.0", "0.1.0")):
+        listed = ["0.2.0", "0.1.0"]
+        (root / "versions.json").write_text(json.dumps({"versions": listed}), encoding="utf-8")
+        options = "".join(f'<option value="/s/{d}/">' for d in ["doc", *(f"v{v}/doc" for v in listed)])
+        llms_lines = [f"- [x](https://e.invalid/s/v{v}/llms.txt)" for v in listed]
+        (root / "llms.txt").write_text("\n".join(llms_lines), encoding="utf-8")
+        for d in ["", *(f"v{v}/" for v in found)]:
+            (root / d / "doc").mkdir(parents=True)
+            (root / d / "doc" / "index.html").write_text(options, encoding="utf-8")
+            if d:
+                (root / d / "llms.txt").write_text(f"- [a](https://e.invalid/s/{d}doc/en/)", encoding="utf-8")
+
+    def test_a_site_with_every_release_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.built_site(pathlib.Path(d))
+            self.assertEqual(pages.site_problems(pathlib.Path(d)), [])
+
+    def test_a_missing_or_unlisted_release_and_a_foreign_address_are_found(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            self.built_site(root, found=("0.2.0", "0.0.9"))
+            (root / "v0.2.0" / "llms.txt").write_text("- [a](https://e.invalid/s/doc/en/)", encoding="utf-8")
+            found = pages.site_problems(root)
+            self.assertIn("v0.0.9/: not in versions.json", found)
+            self.assertIn("v0.1.0/doc/index.html: missing", found)
+            self.assertIn("v0.1.0/llms.txt: missing", found)
+            self.assertIn("v0.2.0/llms.txt: names https://e.invalid/s/doc/en/, not a page of v0.2.0", found)
+            self.assertEqual(len(found), 4)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(len(pages.site_problems(pathlib.Path(d))), 1)
 
 
 class MovedDocuments(unittest.TestCase):

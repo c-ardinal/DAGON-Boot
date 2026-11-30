@@ -1,0 +1,45 @@
+---
+// Starlight's language list, then the list of documentation versions: the latest and each release in
+// versions.json (astro.config.mjs). Choosing a version opens the same page there, or that version's top
+// page in the same language when the page is not in it. Shown only when there is a release to choose.
+import Default from '@astrojs/starlight/components/LanguageSelect.astro';
+import Select from '@astrojs/starlight/components/Select.astro';
+
+declare const __DOCS__: { root: string; version: string; versions: string[] };
+const { root, version, versions } = __DOCS__;
+const en = Astro.locals.starlightRoute.locale === 'en';
+const docs = (v: string) => `${root}${v ? `/v${v}` : ''}/doc/`;
+const page = Astro.url.pathname.slice(docs(version).length);
+const options = ['', ...versions].map((v) => ({
+  value: docs(v) + page,
+  selected: v === version,
+  label: v ? `v${v}` : en ? 'Latest' : '最新',
+}));
+---
+
+<Default />
+{versions.length > 0 && (
+  <dagon-version-select data-page={page} data-home={en ? 'en/' : ''}>
+    <Select icon="code-branch" label={en ? 'Documentation version' : 'ドキュメントのバージョン'} options={options} width="5.5em" />
+  </dagon-version-select>
+)}
+
+<script>
+  class VersionSelect extends HTMLElement {
+    connectedCallback() {
+      const select = this.querySelector('select');
+      const { page = '', home = '' } = this.dataset;
+      select?.addEventListener('change', async () => {
+        const to = select.value;
+        const top = to.slice(0, to.length - page.length) + home;
+        const found = await fetch(to, { method: 'HEAD' }).then((r) => r.ok, () => false);
+        window.location.pathname = found ? to : top;
+      });
+      window.addEventListener('pageshow', (event) => {
+        // A page from the back-forward cache keeps the version chosen before it was left.
+        if (event.persisted && select) select.selectedIndex = select.querySelector<HTMLOptionElement>('option[selected]')?.index ?? 0;
+      });
+    }
+  }
+  customElements.define('dagon-version-select', VersionSelect);
+</script>

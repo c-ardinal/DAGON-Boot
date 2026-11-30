@@ -2,6 +2,9 @@
 #   <Pages URL>/doc/   the documentation (Starlight), with the Rust API at doc/api/
 #   <Pages URL>/demo/  DAGON Console on the simulator (no files, devices or keys)
 #   <Pages URL>/llms.txt
+#   <Pages URL>/v<x.y.z>/doc/ and /v<x.y.z>/llms.txt   the same of each CLI release (cli-v<x.y.z> tag),
+#                      listed in <Pages URL>/versions.json (site/scripts/versions.py)
+# Every deploy rebuilds every release, so a new release tag is published by the next run.
 # It runs when main is merged and can be started by hand from the Actions tab. No secrets: the demo
 # verifies its prepared release with the public RFC 8032 test key.
 name: pages
@@ -23,6 +26,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The release tags, whose documentation is built beside the latest.
+          fetch-depth: 0
       - name: Rust from rust-toolchain.toml
         # The default too: a test builds a generated project outside the repository,
         # where no rust-toolchain.toml applies.
@@ -45,10 +51,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Reference pages up to date
         run: python site/scripts/gen.py --check
+      - name: Releases with documentation
+        run: python site/scripts/versions.py manifest site/dist/versions.json
       - name: Documentation
         working-directory: site
         env:
           SITE_URL: ${{ steps.pages.outputs.base_url }}
+          DOCS_VERSIONS: dist/versions.json
         run: |
           npm ci
           npm run build
@@ -62,12 +71,18 @@ jobs:
         run: |
           cargo doc --workspace --no-deps --locked
           cp -r target/doc site/dist/doc/api
+      - name: Documentation of each release (with its Rust API and llms.txt)
+        env:
+          SITE_URL: ${{ steps.pages.outputs.base_url }}
+        run: python site/scripts/versions.py build "$SITE_URL" site/dist
       - name: Root page and llms.txt
         env:
           SITE_URL: ${{ steps.pages.outputs.base_url }}
         run: |
           cp site/root/index.html site/dist/index.html
-          python site/scripts/llms.py "$SITE_URL" site/dist/llms.txt
+          python site/scripts/llms.py "$SITE_URL" site/dist/llms.txt site/dist/versions.json
+      - name: Every release is there
+        run: python site/scripts/pages.py --site site/dist
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
         with:
           path: site/dist

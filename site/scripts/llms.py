@@ -1,10 +1,13 @@
 """Writes llms.txt (https://llmstxt.org): the site's pages with their addresses and summaries.
 
-    python site/scripts/llms.py <site URL> <output file>
+    python site/scripts/llms.py <site URL> <output file> [<versions.json>]
 
 The site URL is where the site lives (the Pages address); Japanese pages are
-under <URL>/doc/ and English pages under <URL>/doc/en/.
+under <URL>/doc/ and English pages under <URL>/doc/en/. This is the latest
+documentation's llms.txt, at the site root; it names each release's own
+llms.txt (<URL>/v<x.y.z>/llms.txt, written by versions.py) from versions.json.
 """
+import json
 import pathlib
 import re
 import sys
@@ -41,22 +44,30 @@ def block(heading, base, items):
     return lines
 
 
-def render(url):
+def render(url, version=None, docs=DOCS, versions=()):
+    """The llms.txt of the latest documentation, or of `version` with its pages from `docs`."""
     site = url.rstrip("/")
+    here = f"{site}/v{version}" if version else site
     lines = [
         "# DAGON",
         "",
         "> DAGON is the boot stage and the update path for groups of microcontrollers: signed images,",
         "> trial boots that go back by themselves, and one node connected to the PC that writes every node.",
         "",
-        f"- [DAGON Console demo]({site}/demo/): the Console on simulated nodes in the browser",
     ]
-    lines += block("日本語", f"{site}/doc/", pages())
-    lines += block("English", f"{site}/doc/en/", pages(DOCS / "en", skip=()))
+    if version:
+        lines += [f"This is the documentation of DAGON CLI {version}; the latest is at {site}/llms.txt.", ""]
+    lines += [f"- [DAGON Console demo]({site}/demo/): the Console on simulated nodes in the browser (the latest)"]
+    lines += block("日本語", f"{here}/doc/", pages(docs))
+    lines += block("English", f"{here}/doc/en/", pages(docs / "en", skip=()))
+    if versions:
+        lines += ["", "## Releases", ""]
+        lines += [f"- [DAGON CLI {v}]({site}/v{v}/llms.txt): the documentation of that release" for v in versions]
     return "\n".join(lines) + "\n"
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4):
         sys.exit(__doc__)
-    pathlib.Path(sys.argv[2]).write_text(render(sys.argv[1]), encoding="utf-8", newline="\n")
+    versions = json.loads(pathlib.Path(sys.argv[3]).read_text(encoding="utf-8"))["versions"] if len(sys.argv) == 4 else ()
+    pathlib.Path(sys.argv[2]).write_text(render(sys.argv[1], versions=versions), encoding="utf-8", newline="\n")

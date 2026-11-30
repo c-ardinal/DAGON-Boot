@@ -217,7 +217,8 @@ mod tests {
         assert_eq!(&one, b"y");
     }
 
-    /// Nobody listening: the open fails at once, not after the read wait.
+    /// Nobody listening: the open fails, within the connect wait. Windows retries a refused
+    /// connection until the wait ends, so there it is a timeout rather than a refusal.
     #[test]
     fn nobody_listening_fails_the_open() {
         let addr = {
@@ -225,6 +226,12 @@ mod tests {
             l.local_addr().unwrap().to_string()
         };
         let e = TcpLink::open(&addr, QUICK).err().unwrap();
-        assert_eq!(e.kind(), io::ErrorKind::ConnectionRefused);
+        assert!(
+            matches!(
+                e.kind(),
+                io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut
+            ),
+            "{e:?}"
+        );
     }
 }

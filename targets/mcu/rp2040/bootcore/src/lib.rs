@@ -12,7 +12,7 @@
 //! for its board's `[clock]`, the ring oscillator without a crystal). With
 //! nothing startable and no link to receive on (recovery mode, below) the
 //! watchdog stops and the board's boot LED shows its halt pattern (`[boot] led`,
-//! `halt`; reinstall with BOOTSEL + UF2). In the `diag` build a panic
+//! `halt`, its `dagon_events::Display`; reinstall with BOOTSEL + UF2). In the `diag` build a panic
 //! blinks the code of the last step (6 before HAL init, 7 after it, 8
 //! deciding) and nothing startable blinks code 9.
 //!
@@ -60,7 +60,7 @@ use dagon_boot::BootRun;
 use dagon_core::boot::{BootConfig, Decision};
 use dagon_core::bootcore::CLEARED;
 use dagon_ed25519::Ed25519Small;
-use dagon_events::{compose_boot, BootExtension, Extension};
+use dagon_events::{compose_boot, BootExtension, Display, Extension};
 #[cfg(any(feature = "listen-time", feature = "decide-time"))]
 use dagon_mcu_common::boot_time;
 use dagon_mcu_rp2040::arm::{jump, led, step, trial};
@@ -312,16 +312,27 @@ pub fn run<E: Extension>(chain: E, limits: &'static [BootExtension], link_addr: 
         receive::serve(p.USB, flash, links, Entry::Recovery, None)
     }
     with_wdt(Watchdog::stop);
-    led_init();
-    if cfg!(feature = "diag") {
-        led::code(9)
-    }
-    match HALT_MS {
-        Some(ms) => led::halt(ms, led::cycles_per_ms()),
-        None => {
-            led::set(false);
-            loop {
-                cortex_m::asm::wfi();
+    Display::halt(BoardDisplay)
+}
+
+/// DAGON's `Display` at boot: the board's `[boot] led` and its `halt`. A
+/// halt takes the LED and blinks it every [`HALT_MS`], or turns it off
+/// and sleeps; the `diag` build blinks code 9 instead.
+struct BoardDisplay;
+
+impl Display for BoardDisplay {
+    fn halt(self) -> ! {
+        led_init();
+        if cfg!(feature = "diag") {
+            led::code(9)
+        }
+        match HALT_MS {
+            Some(ms) => led::halt(ms, led::cycles_per_ms()),
+            None => {
+                led::set(false);
+                loop {
+                    cortex_m::asm::wfi();
+                }
             }
         }
     }

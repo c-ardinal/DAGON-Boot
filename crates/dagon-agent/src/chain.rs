@@ -1,8 +1,8 @@
 //! The app layer's composed chain as the agent and its image store use it.
 
 use dagon_events::{
-    Accept, Clock, Composed, Delay, Extension, Health, NotReplayed, Published, RebootRequest, Sink,
-    Snapshot, TrialInfo, UpdateOffer,
+    Accept, Clock, Composed, Delay, Extension, Health, LogSink, NotReplayed, Published,
+    RebootRequest, Sink, Snapshot, TrialInfo, UpdateOffer,
 };
 
 /// The app layer's composed chain, as the agent uses it: where its
@@ -16,8 +16,8 @@ pub trait AppChain: Sink {
     fn replay<K: dagon_events::Kind>(&mut self, p: &K) -> Result<(), NotReplayed>;
 }
 
-impl<P: Snapshot, const N: usize, B: Extension, U: Extension, C: Clock> AppChain
-    for Composed<&'static Published<P, N>, B, U, C>
+impl<P: Snapshot, const N: usize, L: LogSink, B: Extension, U: Extension, C: Clock> AppChain
+    for Composed<&'static Published<P, N, L>, B, U, C>
 {
     fn accept_update(&mut self, o: &UpdateOffer) -> Accept {
         Composed::accept_update(self, o)

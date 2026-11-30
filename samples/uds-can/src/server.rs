@@ -29,6 +29,10 @@ pub trait Session {
     fn handle(&mut self, message: &[u8]) -> Option<Reply<'_>>;
     /// Ends the transfer in progress, if any.
     fn abort(&mut self);
+    /// Whether the session's transfer is in progress. The server's
+    /// download follows it: a refusal that ended the transfer ends the
+    /// download, whatever status (and so NRC) answered it.
+    fn transfer_open(&self) -> bool;
 }
 
 impl<S, X, V, W, const L: usize, C, D> Session for dagon_agent::Agent<S, X, V, W, L, C, D, UdsWire>
@@ -46,6 +50,10 @@ where
 
     fn abort(&mut self) {
         dagon_agent::Agent::abort(self);
+    }
+
+    fn transfer_open(&self) -> bool {
+        dagon_agent::Agent::transfer_open(self)
     }
 }
 
@@ -172,6 +180,15 @@ impl<const N: usize> UdsServer<N> {
             self.written = None;
         }
         self.session = to;
+    }
+
+    /// The download as far as the session's transfer goes: none once the
+    /// session ended its transfer (a refusal that ends it, its idle
+    /// timeout).
+    fn sync<S: Session>(&mut self, s: &S) {
+        if !s.transfer_open() {
+            self.download = None;
+        }
     }
 
     fn negative(&mut self, service: u8, code: u8) -> usize {
@@ -307,6 +324,7 @@ impl<const N: usize> UdsServer<N> {
         if self.req[1] != 0 || self.req[2] != ADDRESS_AND_LENGTH || addr & 0xFFFF != 0 {
             return (self.negative(service, nrc::OUT_OF_RANGE), false);
         }
+        self.sync(s);
         if self.download.is_some() {
             return (self.negative(service, nrc::CONDITIONS_NOT_CORRECT), false);
         }
@@ -340,6 +358,7 @@ impl<const N: usize> UdsServer<N> {
         if self.session != DiagSession::Programming {
             return self.negative(service, nrc::NOT_IN_SESSION);
         }
+        self.sync(s);
         let Some(mut d) = self.download else {
             return self.negative(service, nrc::SEQUENCE_ERROR);
         };
@@ -382,12 +401,13 @@ impl<const N: usize> UdsServer<N> {
             let (len, ok) = self.call(s, service, [counter, 0, 0], cmd, staged);
             out = len;
             if !ok {
-                // A programming failure ended the session's transfer (its
-                // store failed or the header was refused): the download is
-                // over, and a new RequestDownload starts again. Otherwise
-                // the transfer stands where the parts taken left it, and a
-                // repeat of this block skips them.
-                self.download = (self.resp[2] != nrc::PROGRAMMING_FAILURE).then_some(d);
+                // A refusal that ended the session's transfer (a header
+                // that does not check, a store that fails) ends the
+                // download, and a new RequestDownload starts again.
+                // Otherwise the transfer stands where the parts taken left
+                // it, and a repeat of this block skips them.
+                self.download = Some(d);
+                self.sync(s);
                 return out;
             }
             d.taken = upto;
@@ -404,6 +424,7 @@ impl<const N: usize> UdsServer<N> {
         if self.session != DiagSession::Programming {
             return self.negative(service, nrc::NOT_IN_SESSION);
         }
+        self.sync(s);
         let Some(d) = self.download else {
             return self.negative(service, nrc::SEQUENCE_ERROR);
         };
@@ -414,9 +435,9 @@ impl<const N: usize> UdsServer<N> {
         if ok {
             self.download = None;
             self.written = Some((d.target, d.slot));
-        } else if self.resp[2] == nrc::PROGRAMMING_FAILURE {
-            // The image did not verify: the session ended the transfer.
-            self.download = None;
+        } else {
+            // A body that does not verify ends the session's transfer.
+            self.sync(s);
         }
         len
     }

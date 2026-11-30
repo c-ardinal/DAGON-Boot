@@ -611,6 +611,42 @@ fn a_rollback_the_boot_core_made_is_replayed() {
     );
 }
 
+/// A transfer is open from its offer until its end or a refusal that
+/// ends it; a refusal that leaves it (a chunk out of place) keeps it open.
+#[test]
+fn a_transfer_is_open_from_its_offer_until_it_ends() {
+    let mut n = Node::new(Probe::default());
+    assert!(!n.agent.transfer_open());
+    let mut b = [0u8; 32];
+    let len = XferBegin {
+        target: target::APP,
+        slot: 1,
+        total_len: 600,
+        hdr_len: 512,
+    }
+    .encode(&mut b)
+    .unwrap();
+    assert_eq!(
+        ask(&mut n.agent, 1, Cmd::XferBegin, &b[..len]).0,
+        Status::Ok
+    );
+    assert!(n.agent.transfer_open());
+    let mut c = [0u8; 32];
+    let len = XferChunk {
+        offset: 7,
+        data: &[0; 4],
+    }
+    .encode(&mut c)
+    .unwrap();
+    assert_eq!(
+        ask(&mut n.agent, 2, Cmd::XferHdr, &c[..len]).0,
+        Status::Range
+    );
+    assert!(n.agent.transfer_open(), "a chunk out of place keeps it");
+    n.agent.abort();
+    assert!(!n.agent.transfer_open());
+}
+
 #[test]
 fn tampered_header_is_rejected_without_erase() {
     let mut n = Node::new(Probe::default());
@@ -618,6 +654,7 @@ fn tampered_header_is_rejected_without_erase() {
     img[0x018] ^= 1;
     assert_eq!(n.transfer(1, &img), Status::Signature);
     assert_eq!(n.store().erases, 0);
+    assert!(!n.agent.transfer_open(), "the refusal ended the transfer");
     let ev = dedup(n.events());
     assert_eq!(
         ev[ev.len() - 2..],

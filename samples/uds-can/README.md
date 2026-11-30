@@ -52,8 +52,10 @@ and the slot in the next, the rest zero. The size is the whole image (its
 accepted last is answered without writing it again, and any other counter
 than the next one is refused with 0x73. A block that crosses byte 512 goes
 to the session in two parts; when its body part fails after its header part
-was taken, a repeat of the block skips the part taken. A programming failure
-(0x72) has ended the session's transfer, so it also ends the download: a new
+was taken, a repeat of the block skips the part taken. The download follows
+the session's transfer (`Agent::transfer_open`), not the NRC: a refusal that
+ends the transfer (a header that does not check, whatever its status, a store
+that fails, a body that does not verify) also ends the download, and a new
 RequestDownload starts again.
 
 Data identifiers:

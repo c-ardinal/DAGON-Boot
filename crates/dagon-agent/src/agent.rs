@@ -445,6 +445,15 @@ impl<
         self.end_session(AbortCause::Timeout);
     }
 
+    /// Whether a transfer is in progress (offered, its header or body
+    /// being taken). A refusal that ends it (a header that does not
+    /// check, a store that fails, a body that does not verify) leaves it
+    /// false whatever status answered it: a protocol that keeps a
+    /// transfer of its own follows this, not the status.
+    pub fn transfer_open(&self) -> bool {
+        self.session.state() != session::State::Idle
+    }
+
     /// The node's clock reads `now_us` (microseconds, monotonic): a
     /// transfer whose own link had no request served (answered OK, or a
     /// repeat of one) for [`IDLE_TIMEOUT_MS`] is dropped; refused requests

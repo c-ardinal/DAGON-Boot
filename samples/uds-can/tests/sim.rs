@@ -139,6 +139,9 @@ impl<S: Session> Session for Lossy<'_, S> {
     fn abort(&mut self) {
         self.inner.abort();
     }
+    fn transfer_open(&self) -> bool {
+        self.inner.transfer_open()
+    }
 }
 
 impl Ecu {
@@ -764,4 +767,74 @@ fn a_store_failure_after_the_header_part_ends_the_download() {
     assert_eq!(r[..2], [0x74, 0x20]);
     finish(&mut b, &img, block, 0);
     assert_eq!(b.ecu.run, Run::App(slot::B));
+}
+
+/// `img` with its header changed by `edit` and signed again with the test
+/// key: a header whose signature checks, so its other checks decide.
+fn resigned(img: &[u8], edit: impl FnOnce(&mut [u8])) -> Vec<u8> {
+    use dagon_format::header::{SIGNED_LEN, SIGN_DOMAIN};
+    let mut img = img.to_vec();
+    edit(&mut img[..512]);
+    let key = KeyPair::from_seed(Seed::new(SEED));
+    let signed = [SIGN_DOMAIN, &img[..SIGNED_LEN]].concat();
+    let sig = key.sk.sign(signed, None);
+    img[SIGNED_LEN..512].copy_from_slice(&sig[..]);
+    img
+}
+
+/// A download refused when its header is complete (the refusal ends the
+/// session's transfer, whatever status answered it): the server's
+/// download ends with it. The repeat of the block is out of sequence and
+/// the corrected RequestDownload is taken and writes the image whole.
+fn a_terminal_header_refusal_ends_the_download(bad: &[u8], declared: usize, code: u8) {
+    let good = image(slot::B, 3000);
+    let mut b = Bench::new();
+    b.programming();
+    let r = b.request_download(slot::B, declared);
+    assert_eq!(r[..2], [0x74, 0x20], "{r:02X?}");
+    let block = usize::from(u16::from_be_bytes([r[2], r[3]])) - 2;
+    let refused = b.transfer(bad, block).unwrap_err();
+    assert_eq!(refused, negative(sid::TRANSFER_DATA, code));
+    let split = 512 / block;
+    let n = split as u8 + 1;
+    let data = bad.chunks(block).nth(split).unwrap();
+    let td = [&[sid::TRANSFER_DATA, n][..], data].concat();
+    assert_eq!(
+        b.ask(&td),
+        Some(negative(sid::TRANSFER_DATA, nrc::SEQUENCE_ERROR))
+    );
+    assert_eq!(
+        b.ask(&[sid::TRANSFER_EXIT]),
+        Some(negative(sid::TRANSFER_EXIT, nrc::SEQUENCE_ERROR))
+    );
+    let r = b.request_download(slot::B, good.len());
+    assert_eq!(r[..2], [0x74, 0x20], "{r:02X?}");
+    finish(&mut b, &good, block, 0);
+}
+
+#[test]
+fn a_header_with_a_bad_magic_ends_the_download() {
+    let bad = resigned(&image(slot::B, 3000), |h| h[0] ^= 0xFF);
+    a_terminal_header_refusal_ends_the_download(&bad, bad.len(), nrc::OUT_OF_RANGE);
+}
+
+#[test]
+fn a_header_of_an_unsupported_version_ends_the_download() {
+    let bad = resigned(&image(slot::B, 3000), |h| h[4] = h[4].wrapping_add(1));
+    a_terminal_header_refusal_ends_the_download(&bad, bad.len(), nrc::OUT_OF_RANGE);
+}
+
+#[test]
+fn a_header_with_a_bad_field_ends_the_download() {
+    // A reserved field that is not zero: what a broken header copy shows
+    // (the format has no CRC of its own; the signature covers it).
+    let bad = resigned(&image(slot::B, 3000), |h| h[0x0A] = 1);
+    a_terminal_header_refusal_ends_the_download(&bad, bad.len(), nrc::OUT_OF_RANGE);
+}
+
+#[test]
+fn a_header_whose_size_is_not_the_one_declared_ends_the_download() {
+    // RequestDownload declares a shorter image than its header's payload.
+    let img = image(slot::B, 3000);
+    a_terminal_header_refusal_ends_the_download(&img, img.len() - 100, nrc::OUT_OF_RANGE);
 }

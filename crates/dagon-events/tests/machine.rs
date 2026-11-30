@@ -11,7 +11,7 @@ use core::task::{Context, Poll, Waker};
 use dagon_events::{
     compose, compose_unpublished, decisions, extensions, state_machine, Accept, Bounds, Compact,
     Ctx, DecisionId, Delay, Event, EventRecord, ExtId, Extension, Health, Layer, LogSink, Nop,
-    NotReplayed, Observe, Published, Reader, RebootRequest, Refused, Snapshot, TrialInfo,
+    NotReplayed, Observe, Published, Reader, RebootRequest, Recent, Refused, Snapshot, TrialInfo,
     UpdateOffer, Watchdog,
 };
 use dagon_format::version::Version;
@@ -403,11 +403,15 @@ fn a_log_sink_gets_the_records_the_ring_drops_outside_the_critical_section() {
     type Lost = std::rc::Rc<RefCell<Vec<(u32, u8, bool)>>>;
     struct Keep(Lost);
     impl LogSink for Keep {
-        // The probe: a host thread that takes the critical section.
-        #[allow(clippy::disallowed_methods)]
+        // The probe: a host thread whose ring read takes the critical
+        // section, so it finishes only when this call is outside it.
         fn overflow(&self, lost: &EventRecord) {
+            static PROBE: Recent<1> = Recent::new();
             let (tx, rx) = mpsc::channel();
-            std::thread::spawn(move || critical_section::with(|_| tx.send(()).ok()));
+            std::thread::spawn(move || {
+                let _ = PROBE.try_take();
+                tx.send(()).ok()
+            });
             let unmasked = rx.recv_timeout(Duration::from_secs(5)).is_ok();
             self.0.borrow_mut().push((lost.seq, lost.dropped, unmasked));
         }

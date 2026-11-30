@@ -7,7 +7,7 @@
 
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::{Reconnect, Transport};
 
@@ -55,6 +55,11 @@ impl TcpLink {
         };
         l.connect()?;
         Ok(l)
+    }
+
+    /// This end of the open connection.
+    pub fn local_addr(&self) -> Option<SocketAddr> {
+        self.stream.as_ref().and_then(|s| s.local_addr().ok())
     }
 
     /// The address the link connects to, as given.
@@ -115,6 +120,32 @@ impl TcpLink {
     }
 }
 
+/// Writes all of `bytes`, waiting up to `wait` for the hub to take them.
+/// The socket's own write timeout bounds one call; a socket that does not
+/// wait to read ([`TcpWaits::read`] zero) does not wait to write either, so
+/// a full send buffer is waited out here instead of failing the write
+/// part-way.
+fn write_within(w: &mut impl Write, mut bytes: &[u8], wait: Duration) -> io::Result<()> {
+    let start = Instant::now();
+    while !bytes.is_empty() {
+        match w.write(bytes) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if nothing_yet(&e) && start.elapsed() < wait => {
+                if e.kind() == io::ErrorKind::WouldBlock {
+                    std::thread::sleep(WRITE_RETRY);
+                }
+            }
+            Err(e) if nothing_yet(&e) => return Err(io::ErrorKind::TimedOut.into()),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Pause before a write the hub's full buffer refused is tried again.
+const WRITE_RETRY: Duration = Duration::from_millis(1);
+
 /// Whether `e` only says that nothing arrived within the read wait.
 fn nothing_yet(e: &io::Error) -> bool {
     matches!(
@@ -135,7 +166,8 @@ impl Transport for TcpLink {
     }
 
     async fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let r = self.stream().and_then(|s| s.write_all(bytes));
+        let wait = self.waits.write;
+        let r = self.stream().and_then(|s| write_within(s, bytes, wait));
         self.check(r)
     }
 
@@ -233,5 +265,46 @@ mod tests {
             ),
             "{e:?}"
         );
+    }
+
+    /// A link that does not wait to read still waits to write: a hub that
+    /// reads slowly gets every byte, and one that reads nothing fails the
+    /// write after the write wait, not at the first full buffer.
+    #[test]
+    fn a_write_waits_for_a_slow_reader_up_to_its_wait() {
+        const NO_READ_WAIT: TcpWaits = TcpWaits {
+            read: Duration::ZERO,
+            write: Duration::from_millis(2_000),
+            connect: Duration::from_millis(500),
+        };
+        // More than the socket buffers hold, so the write must wait.
+        let big: Vec<u8> = (0..16 << 20).map(|i| i as u8).collect();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = server.local_addr().unwrap().to_string();
+
+        let mut link = TcpLink::open(&addr, NO_READ_WAIT).unwrap();
+        let (mut peer, _) = server.accept().unwrap();
+        let len = big.len();
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let mut got = vec![0u8; len];
+            peer.read_exact(&mut got).unwrap();
+            got
+        });
+        block_on(link.write(&big)).unwrap();
+        assert_eq!(reader.join().unwrap(), big);
+        assert!(link.is_connected());
+
+        let short = TcpWaits {
+            write: Duration::from_millis(200),
+            ..NO_READ_WAIT
+        };
+        let mut link = TcpLink::open(&addr, short).unwrap();
+        let (_silent, _) = server.accept().unwrap();
+        let start = Instant::now();
+        let e = block_on(link.write(&big)).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() >= Duration::from_millis(200));
+        assert!(!link.is_connected());
     }
 }

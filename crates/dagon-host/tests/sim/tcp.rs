@@ -5,8 +5,9 @@
 
 use super::*;
 use dagon_host::tcp::{TcpLink, TcpWaits};
-use dagon_sim::tcp::{Fault, SimClock, TcpHub};
-use std::time::Duration;
+use dagon_sim::tcp::{Fault, SimClock, TcpHub, Wire};
+use std::io;
+use std::time::{Duration, Instant};
 
 /// The host's clock is the simulator's, so a read that waited on the wall
 /// clock would only make the test slower.
@@ -16,10 +17,65 @@ const QUICK: TcpWaits = TcpWaits {
     connect: Duration::from_millis(500),
 };
 
+/// dagon-host's TCP link, counting what it writes and reads in the
+/// [`Wire`] the simulator's clock shares: the link takes no simulated time
+/// however long the machine holds the bytes back.
+struct Counted {
+    link: TcpLink,
+    wire: Wire,
+}
+
+impl Counted {
+    fn open(hub: &TcpHub, wire: Wire) -> Counted {
+        let link = TcpLink::open(&hub.addr().to_string(), QUICK).unwrap();
+        wire.connected(link.local_addr().unwrap());
+        Counted { link, wire }
+    }
+
+    fn is_connected(&self) -> bool {
+        self.link.is_connected()
+    }
+}
+
+impl Transport for Counted {
+    type Error = io::Error;
+    fn max_payload(&self) -> usize {
+        self.link.max_payload()
+    }
+    fn reconnect_kind(&self) -> dagon_host::Reconnect {
+        self.link.reconnect_kind()
+    }
+    async fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.link.write(bytes).await?;
+        self.wire.wrote(bytes.len());
+        Ok(())
+    }
+    async fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let since = Instant::now();
+        loop {
+            let n = self.link.read(buf).await?;
+            self.wire.got(n);
+            if n > 0 || !self.wire.waiting(since) {
+                return Ok(n);
+            }
+            std::thread::yield_now();
+        }
+    }
+    async fn reopen(&mut self) -> io::Result<()> {
+        self.link.reopen().await?;
+        if let Some(a) = self.link.local_addr() {
+            self.wire.connected(a);
+        }
+        Ok(())
+    }
+}
+
+type TcpHost = Host<Counted, SimClock>;
+
 /// A host on a TCP link to `hub`, with the topology's timings and routes.
-fn tcp_host(hub: &TcpHub) -> Host<TcpLink, SimClock> {
-    let link = TcpLink::open(&hub.addr().to_string(), QUICK).unwrap();
-    let mut h = Host::new(link, hub.clock());
+fn tcp_host(hub: &TcpHub) -> TcpHost {
+    let clock = hub.clock();
+    let mut h = Host::new(Counted::open(hub, clock.wire()), clock);
     let topo = dagon_topology::parse_str(&yaml()).unwrap();
     let reg = dagon_topology::defs::Registry::builtin();
     h.timings = dagon_host::node_timings(reg, &topo).unwrap();
@@ -27,19 +83,19 @@ fn tcp_host(hub: &TcpHub) -> Host<TcpLink, SimClock> {
     h
 }
 
-fn apply(h: &mut Host<TcpLink, SimClock>) -> Result<Vec<NodeOutcome<std::io::Error>>, String> {
+fn apply(h: &mut TcpHost) -> Result<Vec<NodeOutcome<io::Error>>, String> {
     block_on(h.apply(&release(), &topology(&yaml()), &key().pk, None, &mut |_| {}))
         .map_err(|e| format!("{e:?}"))
 }
 
-fn all_done(out: &[NodeOutcome<std::io::Error>]) -> bool {
+fn all_done(out: &[NodeOutcome<io::Error>]) -> bool {
     let v = Version::new(1, 1, 0);
     out.iter()
         .all(|o| matches!(o.outcome, Outcome::Done(x) if x == v))
 }
 
 /// Hub and seg confirmed on `v`, as STATUS over the link says.
-fn confirmed_on(h: &mut Host<TcpLink, SimClock>, v: Version) {
+fn confirmed_on(h: &mut TcpHost, v: Version) {
     for to in [seg_at(), Target::Local] {
         let st = block_on(h.status(to)).unwrap();
         assert_eq!((st.hello.active_version, st.hello.trial), (v, false));
@@ -110,4 +166,20 @@ fn an_update_cut_by_a_dropped_connection_completes_when_applied_again() {
     let out = apply(&mut h).unwrap();
     assert!(all_done(&out), "{out:?}");
     confirmed_on(&mut h, Version::new(1, 1, 0));
+}
+
+/// The hub resets on a REBOOT it answered and closes the connection after
+/// the answer, as a real hub's TCP connection goes with it: the old
+/// connection carries no request to the restarted hub, and a new one does.
+#[test]
+fn the_hub_closes_the_connection_when_it_resets() {
+    let hub = TcpHub::start(hub_and_seg).unwrap();
+    let mut h = tcp_host(&hub);
+    // A normal restart: the mode left out.
+    block_on(h.call(Target::Local, Cmd::Reboot, &[], REQUEST_MS)).unwrap();
+    let e = block_on(h.status(Target::Local)).err().unwrap();
+    assert!(matches!(e, Error::Transport(_)), "{e:?}");
+    assert!(!h.transport.is_connected());
+    block_on(h.reopen()).unwrap();
+    block_on(h.status(Target::Local)).unwrap();
 }

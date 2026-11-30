@@ -5,15 +5,27 @@
 //! The hub runs on a thread of its own and keeps the simulator's time:
 //! [`SimClock`] is the host's clock, and moves the simulator forward when
 //! the host waits. [`TcpHub::fault`] injects the faults of a network link:
-//! a hub that stops answering, and a connection that drops.
+//! a hub that stops answering, and a connection that drops. Like a real
+//! hub, the simulated one closes its connection when it resets (a REBOOT
+//! it answered), so the host has to connect anew.
+//!
+//! The link takes no simulated time: bytes the host wrote reach the hub
+//! before the simulator moves on, and the hub's answers reach the host
+//! before it reads its clock again. The kernel may hold localhost bytes
+//! back for a while on a loaded machine, so this is not left to chance:
+//! the host's side keeps count in a [`Wire`] that its clock shares
+//! ([`SimClock::wire`]): what it wrote on which connection, and what it
+//! read. A wait first lets the hub read everything written, and tells the
+//! host how much the hub sent; the host's link reads that much before it
+//! says that nothing arrived.
 
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::SimRelay;
 
@@ -32,8 +44,19 @@ pub enum Fault {
     DropAfter(u32),
 }
 
+/// One connection as both ends count it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Counts {
+    /// The host's end of the connection (the hub's peer address).
+    host: SocketAddr,
+    /// Bytes the host wrote on it.
+    sent: u64,
+}
+
 enum Ctl {
-    Advance(u64, Sender<()>),
+    /// Moves the simulator by the ms once the hub has read what the host
+    /// wrote; answers with the bytes the hub sent on that connection.
+    Advance(u64, Option<Counts>, Sender<u64>),
     Fault(Fault),
     Stop,
 }
@@ -41,6 +64,10 @@ enum Ctl {
 /// How long the hub's thread waits for the host's clock between looks at
 /// the connection.
 const IDLE: Duration = Duration::from_micros(200);
+/// The longest wall time either end waits for bytes the other has counted
+/// as sent; past it the bytes count as lost (a broken test, not a slow
+/// machine).
+const CATCH_UP: Duration = Duration::from_secs(10);
 
 /// The simulated hub listening on `127.0.0.1`.
 pub struct TcpHub {
@@ -65,7 +92,7 @@ impl TcpHub {
             let relay = make();
             shared.store(relay.now_ms(), Ordering::SeqCst);
             let _ = ready.send(());
-            serve(relay, listener, rx, shared);
+            Hub::new(relay, listener).serve(rx, shared);
         });
         started
             .recv()
@@ -83,11 +110,13 @@ impl TcpHub {
         self.addr
     }
 
-    /// The simulator's clock, for the host.
+    /// The simulator's clock, for the host, with a new [`Wire`] the host's
+    /// link is to count on.
     pub fn clock(&self) -> SimClock {
         SimClock {
             ctl: self.ctl.clone(),
             now: self.now.clone(),
+            wire: Wire::default(),
         }
     }
 
@@ -106,12 +135,72 @@ impl Drop for TcpHub {
     }
 }
 
+#[derive(Debug, Default)]
+struct WireState {
+    /// The connection the host writes on, and what it wrote there.
+    conn: Option<Counts>,
+    /// Bytes the host read on it, and the bytes the hub said it sent.
+    read: u64,
+    owed: u64,
+}
+
+/// The host's count of one connection to a [`TcpHub`], shared by its link
+/// and its [`SimClock`]. The link calls [`Wire::connected`] after each
+/// connect, [`Wire::wrote`] after each write and [`Wire::got`] after each
+/// read, and asks [`Wire::waiting`] whether to read again before it says
+/// that nothing arrived.
+#[derive(Debug, Clone, Default)]
+pub struct Wire(Arc<Mutex<WireState>>);
+
+impl Wire {
+    fn state(&self) -> MutexGuard<'_, WireState> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A new connection from the host's `local` address.
+    pub fn connected(&self, local: SocketAddr) {
+        *self.state() = WireState {
+            conn: Some(Counts {
+                host: local,
+                sent: 0,
+            }),
+            read: 0,
+            owed: 0,
+        };
+    }
+
+    pub fn wrote(&self, n: usize) {
+        if let Some(c) = self.state().conn.as_mut() {
+            c.sent += n as u64;
+        }
+    }
+
+    pub fn got(&self, n: usize) {
+        self.state().read += n as u64;
+    }
+
+    /// Whether the hub sent bytes on the connection that the host has not
+    /// read yet: true for at most [`CATCH_UP`] from `since`.
+    pub fn waiting(&self, since: Instant) -> bool {
+        let s = self.state();
+        s.read < s.owed && since.elapsed() < CATCH_UP
+    }
+}
+
 /// The simulator's time as the host's clock: a wait moves the simulator
 /// forward by as much, and returns once the hub has done so.
 #[derive(Clone)]
 pub struct SimClock {
     ctl: Sender<Ctl>,
     now: Arc<AtomicU64>,
+    wire: Wire,
+}
+
+impl SimClock {
+    /// The count the host's link keeps for this clock.
+    pub fn wire(&self) -> Wire {
+        self.wire.clone()
+    }
 }
 
 impl dagon_romlink::HostClock for SimClock {
@@ -120,31 +209,20 @@ impl dagon_romlink::HostClock for SimClock {
     }
     async fn sleep_ms(&mut self, ms: u32) {
         let (done, wait) = mpsc::channel();
-        if self.ctl.send(Ctl::Advance(u64::from(ms), done)).is_ok() {
-            let _ = wait.recv();
+        let conn = self.wire.state().conn;
+        if self
+            .ctl
+            .send(Ctl::Advance(u64::from(ms), conn, done))
+            .is_ok()
+        {
+            if let Ok(owed) = wait.recv() {
+                let mut s = self.wire.state();
+                if s.conn.map(|c| c.host) == conn.map(|c| c.host) {
+                    s.owed = s.owed.max(owed);
+                }
+            }
         }
     }
-}
-
-/// Sends `out` unless `fault` says otherwise; false: the connection is to
-/// be closed (a drop happens once: `fault` is then [`Fault::None`]).
-fn send(stream: &mut TcpStream, fault: &mut Fault, out: &[u8]) -> bool {
-    if out.is_empty() {
-        return true;
-    }
-    match fault {
-        Fault::Mute => return true,
-        Fault::DropNow | Fault::DropAfter(0) => {
-            *fault = Fault::None;
-            return false;
-        }
-        Fault::DropAfter(n) => *n -= 1,
-        Fault::None => {}
-    }
-    // The socket reads without waiting; an answer is written whole.
-    stream.set_nonblocking(false).is_ok()
-        && stream.write_all(out).is_ok()
-        && stream.set_nonblocking(true).is_ok()
 }
 
 /// What one read of the connection gave.
@@ -170,58 +248,210 @@ fn take(s: &mut TcpStream, buf: &mut [u8]) -> Got {
     }
 }
 
-/// The hub's thread: one connection at a time. A new one replaces the old,
-/// as after the host reopens the link; what the host wrote on the old one
-/// before closing it (a REBOOT it does not wait the answer of) still
-/// reaches the hub, as TCP delivers it before the close.
-fn serve(mut relay: SimRelay, listener: TcpListener, ctl: Receiver<Ctl>, now: Arc<AtomicU64>) {
-    let mut conn: Option<TcpStream> = None;
-    let mut fault = Fault::None;
-    let mut buf = [0u8; 2048];
-    loop {
-        if let Ok((stream, _)) = listener.accept() {
-            if let Some(mut old) = conn.take() {
-                while let Got::Bytes(n) = take(&mut old, &mut buf) {
-                    relay.usb_write(&buf[..n]);
+/// The hub's open connection and its counts.
+struct Conn {
+    stream: TcpStream,
+    host: SocketAddr,
+    received: u64,
+    sent: u64,
+}
+
+/// The hub's thread state: one connection at a time. A new one replaces
+/// the old, as after the host reopens the link; what the host wrote on the
+/// old one before closing it (a REBOOT it does not wait the answer of)
+/// still reaches the hub, as TCP delivers it before the close.
+struct Hub {
+    relay: SimRelay,
+    listener: TcpListener,
+    conn: Option<Conn>,
+    /// The connections the hub no longer reads: the host's end, and the
+    /// bytes the hub sent on it.
+    gone: Vec<(SocketAddr, u64)>,
+    fault: Fault,
+    /// The hub's resets so far: a new one closes the connection.
+    boots: u32,
+    buf: [u8; 2048],
+}
+
+impl Hub {
+    fn new(relay: SimRelay, listener: TcpListener) -> Hub {
+        let boots = relay.node.boots();
+        Hub {
+            relay,
+            listener,
+            conn: None,
+            gone: Vec::new(),
+            fault: Fault::None,
+            boots,
+            buf: [0; 2048],
+        }
+    }
+
+    fn close(&mut self) {
+        if let Some(c) = self.conn.take() {
+            self.gone.push((c.host, c.sent));
+        }
+    }
+
+    /// Takes a waiting connection, after what the old one still holds.
+    fn accept(&mut self) -> bool {
+        let Ok((stream, host)) = self.listener.accept() else {
+            return false;
+        };
+        if let Some(mut old) = self.conn.take() {
+            while let Got::Bytes(n) = take(&mut old.stream, &mut self.buf) {
+                self.relay.usb_write(&self.buf[..n]);
+                self.answer_old(&mut old);
+            }
+            self.gone.push((old.host, old.sent));
+        }
+        let ok = stream.set_nonblocking(true).is_ok() && stream.set_nodelay(true).is_ok();
+        self.conn = ok.then_some(Conn {
+            stream,
+            host,
+            received: 0,
+            sent: 0,
+        });
+        if !ok {
+            self.gone.push((host, 0));
+        }
+        true
+    }
+
+    /// Answers on `old` while it is read out, before it is replaced.
+    fn answer_old(&mut self, old: &mut Conn) {
+        let out = self.relay.usb_read();
+        if !out.is_empty() && old.stream.write_all(&out).is_ok() {
+            old.sent += out.len() as u64;
+        }
+    }
+
+    /// Reads what the connection holds into the hub.
+    fn read(&mut self) {
+        let Some(c) = self.conn.as_mut() else {
+            return;
+        };
+        match take(&mut c.stream, &mut self.buf) {
+            Got::Bytes(n) => {
+                c.received += n as u64;
+                self.relay.usb_write(&self.buf[..n]);
+            }
+            Got::Nothing => {}
+            Got::Closed => self.close(),
+        }
+        self.answer();
+    }
+
+    /// Sends what the hub answered, as the fault allows; a reset since the
+    /// last look closes the connection after the answers before it.
+    fn answer(&mut self) {
+        let out = self.relay.usb_read();
+        if !out.is_empty() {
+            let keep = match &mut self.fault {
+                Fault::Mute => true,
+                Fault::DropNow | Fault::DropAfter(0) => {
+                    self.fault = Fault::None;
+                    false
                 }
-            }
-            let ok = stream.set_nonblocking(true).is_ok() && stream.set_nodelay(true).is_ok();
-            conn = ok.then_some(stream);
-        }
-        if let Some(s) = conn.as_mut() {
-            match take(s, &mut buf) {
-                Got::Bytes(n) => relay.usb_write(&buf[..n]),
-                Got::Nothing => {}
-                Got::Closed => conn = None,
-            }
-        }
-        let out = relay.usb_read();
-        if let Some(s) = conn.as_mut() {
-            if !send(s, &mut fault, &out) {
-                conn = None;
+                Fault::DropAfter(n) => {
+                    *n -= 1;
+                    self.write(&out)
+                }
+                Fault::None => self.write(&out),
+            };
+            if !keep {
+                self.close();
             }
         }
-        now.store(relay.now_ms(), Ordering::SeqCst);
-        let mut next = ctl.recv_timeout(IDLE);
+        let boots = self.relay.node.boots();
+        if boots != self.boots {
+            self.boots = boots;
+            self.close();
+        }
+    }
+
+    /// Writes `out` whole; false: the connection failed.
+    fn write(&mut self, out: &[u8]) -> bool {
+        let Some(c) = self.conn.as_mut() else {
+            return true;
+        };
+        let s = &mut c.stream;
+        let ok = s.set_nonblocking(false).is_ok()
+            && s.write_all(out).is_ok()
+            && s.set_nonblocking(true).is_ok();
+        if ok {
+            c.sent += out.len() as u64;
+        }
+        ok
+    }
+
+    /// The bytes the hub sent on the connection from the host's `host`
+    /// end, open or closed.
+    fn sent_on(&self, host: SocketAddr) -> Option<u64> {
+        match &self.conn {
+            Some(c) if c.host == host => Some(c.sent),
+            _ => self.gone.iter().find(|g| g.0 == host).map(|g| g.1),
+        }
+    }
+
+    /// Reads until the hub has everything the host wrote on `want`'s
+    /// connection, which may still be waiting to be accepted (bytes written
+    /// on a connection the hub closed are lost, as on a network).
+    fn catch_up(&mut self, want: Option<Counts>) {
+        let Some(want) = want else {
+            return;
+        };
+        let start = Instant::now();
         loop {
-            match next {
-                Ok(Ctl::Advance(ms, done)) => {
-                    relay.advance_ms(ms);
-                    now.store(relay.now_ms(), Ordering::SeqCst);
-                    let _ = done.send(());
+            match self.conn.as_ref() {
+                Some(c) if c.host == want.host => {
+                    if c.received >= want.sent {
+                        return;
+                    }
                 }
-                Ok(Ctl::Fault(Fault::DropNow)) => {
-                    conn = None;
-                    fault = Fault::None;
+                _ if self.gone.iter().any(|g| g.0 == want.host) => return,
+                _ => {
+                    if !self.accept() {
+                        std::thread::yield_now();
+                    }
                 }
-                Ok(Ctl::Fault(f)) => fault = f,
-                Ok(Ctl::Stop) | Err(RecvTimeoutError::Disconnected) => return,
-                Err(RecvTimeoutError::Timeout) => break,
             }
-            next = ctl.try_recv().map_err(|e| match e {
-                TryRecvError::Empty => RecvTimeoutError::Timeout,
-                TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
-            });
+            if start.elapsed() > CATCH_UP {
+                return;
+            }
+            self.read();
+        }
+    }
+
+    fn serve(mut self, ctl: Receiver<Ctl>, now: Arc<AtomicU64>) {
+        loop {
+            self.accept();
+            self.read();
+            now.store(self.relay.now_ms(), Ordering::SeqCst);
+            let mut next = ctl.recv_timeout(IDLE);
+            loop {
+                match next {
+                    Ok(Ctl::Advance(ms, want, done)) => {
+                        self.catch_up(want);
+                        self.relay.advance_ms(ms);
+                        self.answer();
+                        now.store(self.relay.now_ms(), Ordering::SeqCst);
+                        let sent = want.and_then(|w| self.sent_on(w.host));
+                        let _ = done.send(sent.unwrap_or(0));
+                    }
+                    Ok(Ctl::Fault(Fault::DropNow)) => {
+                        self.close();
+                        self.fault = Fault::None;
+                    }
+                    Ok(Ctl::Fault(f)) => self.fault = f,
+                    Ok(Ctl::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Timeout) => break,
+                }
+                next = ctl.try_recv().map_err(|e| match e {
+                    TryRecvError::Empty => RecvTimeoutError::Timeout,
+                    TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
+                });
+            }
         }
     }
 }

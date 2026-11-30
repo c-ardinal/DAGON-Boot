@@ -900,6 +900,10 @@ fn esp_files(
     let header = file("header.bin", header)?;
     let otadata = file("otadata.bin", &esp::otadata_slot_a())?;
     let agent_header = file("factory-header.bin", &agent[..HEADER_SIZE])?;
+    // The whole signed agent (header, then body), not written by espflash:
+    // what `dagon recover --agent` takes to rewrite it through the ROM
+    // serial loader.
+    file("factory.img", &agent)?;
 
     let s = |v: &str| v.to_string();
     let p = |p: &PathBuf| p.display().to_string();
@@ -1694,6 +1698,11 @@ mod tests {
         let signed = [read("factory-header.bin"), agent.clone()].concat();
         let h = dagon_sign::image::verify_image(&signed, &key().pk).unwrap();
         assert_eq!(h.image_kind, dagon_format::header::image_kind::AGENT);
+        assert_eq!(
+            read("factory.img"),
+            signed,
+            "the agent `dagon recover` takes"
+        );
 
         let verbs: Vec<&str> = commands.iter().map(|c| c[0].as_str()).collect();
         assert_eq!(

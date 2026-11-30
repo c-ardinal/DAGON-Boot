@@ -94,9 +94,24 @@ light = { at = 0x4002_0014, bit = 5, samples = 40 }
 #            what = "app"                     its confirmed app slot, after its core: it
 #                                             answers nothing and its halt light is read both
 #                                             on and off; a ROM deploy step must follow
+#   recover  node                            dagon recover: the node's recovery agent rewritten
+#                                             through its ROM serial loader over the hub's UART
+#                                             link, from out/provision/<node>/factory.img (the
+#                                             first write leaves it); the node answers again on
+#                                             the app it ran, confirmed; nothing else changes
+#   unplug   node [case]                     a person turns the node off when asked; it must
+#                                             answer nothing and dagon status must name its
+#                                             case `case` (default "lost": the relaying node
+#                                             recorded an answer from it before)
+#   deploy   version nodes expect = "stopped" with a node turned off: the CLI names its case
+#            [case]                           ("<node>: stopped: <case>: ...") and fails;
+#                                             nothing changes on any node
+#   plug     node                            a person turns the node back on when asked; it
+#                                             comes back on the version it ran, confirmed
 #   skip     reason                          recorded as SKIPPED
 #
-# A scenario with needs = "erase-probe" is SKIPPED when run has no --erase-probe.
+# A scenario with needs = "erase-probe" is SKIPPED when run has no --erase-probe;
+# one with needs = "operator" when run has no --operator.
 
 [[scenario]]
 id = "status"
@@ -259,6 +274,21 @@ steps = [
   { do = "deploy", version = "2.0.37", nodes = ["watch"] },
   { do = "deploy", version = "2.0.38", nodes = ["watch"] },
   { do = "deploy", version = "2.0.39", nodes = ["watch"] },
+]
+
+[[scenario]]
+id = "recover-watch"
+title = "the watch's recovery agent rewritten through its ROM serial loader over the hub's UART link"
+steps = [{ do = "recover", node = "watch" }]
+
+[[scenario]]
+id = "silent-watch"
+title = "the watch turned off is named lost, an update to it stops with nothing changed, and it comes back"
+needs = "operator"
+steps = [
+  { do = "unplug", node = "watch" },
+  { do = "deploy", version = "2.0.40", nodes = ["watch"], expect = "stopped" },
+  { do = "plug", node = "watch" },
 ]
 
 [[scenario]]

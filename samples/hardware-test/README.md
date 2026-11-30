@@ -54,6 +54,9 @@ python samples/hardware-test/hwt.py run ... --from interrupt-seg
 # with the F401 ROM recovery (erases the seg whole through its ST-LINK)
 python samples/hardware-test/hwt.py run ... --erase-probe <VID:PID:serial>
 
+# with a person beside the nodes who turns the watch off and on when asked
+python samples/hardware-test/hwt.py run ... --only silent-watch --operator
+
 # no hardware: status parsing, plan check (deploy-plan.txt), crate versions,
 # --only, tampering, key cleanup, restore
 python samples/hardware-test/hwt.py selftest
@@ -148,7 +151,16 @@ only with `--erase-probe`, else SKIPPED); the F401's running boot core, then
 its app, given a signature that does not verify (`spoiled-core`, only with
 `--erase-probe`); the hub updating itself ten times
 (`hub-x10`); the watch written ten times over its UART link (`watch-x10`);
-a final good deploy.
+the watch's recovery agent rewritten through its ROM serial loader over
+the hub's UART link (`recover-watch`: `dagon recover` with the signed agent
+the first write left in `out/provision/watch/factory.img`; the watch must
+answer again on its app, confirmed, with nothing else changed; the watch
+needs one first write with this DAGON before, for that file);
+the watch turned off by a person when asked (`silent-watch`, only with
+`--operator`): `dagon status` names it `lost` (the hub recorded an answer
+from it before), an update to it stops with `watch: stopped: lost: ...` and
+nothing changed on any node, and turned back on it is on the version it
+ran; a final good deploy.
 
 Test versions are 2.0.N (the format is major.minor.patch only, no
 pre-release tags). A node's version is its crate's: before each deploy step
@@ -363,6 +375,29 @@ same slot (`active` unchanged). The hub re-enumerates twice per update
 (into its boot core, then into the new app). Restoring after a failure
 uses the last release every node took; there is no other slot to roll
 back to.
+
+## The factory header with the dagon partition erased
+
+Not in `run` (it needs espflash on the watch's own USB port). The first
+write keeps a copy of the recovery agent's signed header at the end of the
+factory partition (0x10F000), so that `dagon status` still names the agent
+when the `dagon` partition is lost.
+
+1. Write the watch once with this DAGON (`dagon flash watch`) and let it
+   settle, confirmed.
+2. Erase the `dagon` partition (0x710000, 64 KiB) through the watch's USB:
+
+   ```sh
+   espflash erase-region 0x710000 0x10000 --port <watch COMn>
+   ```
+
+3. Reset the watch (power button) and run `dagon status --port <hub COMn>`.
+   The watch's line shows `F:` with the agent's version, not `F:Empty`.
+4. Write the watch again (`dagon flash watch`) to put it back.
+
+A missing `F:` version (with the copy written) is a failure of the copy; a
+copy that espflash wrote differently from `save-image` hides it without a
+wrong version (the body's SHA-256 is checked first).
 
 ## The UART link at another bit rate
 

@@ -413,6 +413,9 @@ class Run:
         self.operator = getattr(a, "operator", False)
         self.ask = getattr(a, "ask", None) or (lambda text: input(f"{text} Then press Enter. "))
         self.unplugged = {}
+        # Nodes moved to MOVE_OFF before a deploy step: their restore target,
+        # as the write after it may erase the slot that held the start version.
+        self.moved_off = set()
         self.silences = {}  # the last status call's cases of the nodes without an answer
         self.lines = []  # the last CLI call's output lines, (ms from its start, line)
         self.times = []  # every image write the CLI timed (write_times)
@@ -579,6 +582,7 @@ class Run:
                 # A re-run: move them off first, so this write changes the slot.
                 step = {"do": "deploy", "version": MOVE_OFF, "nodes": off}
                 cmd, rc, log, st, _ = self.deploy(f"{name}-move-off", step, before)
+                self.moved_off.update(off)
                 self.record(sc, i, cmd, rc, log, st, "ok",
                             f"{', '.join(off)} ran {s['version']} already; moved to {MOVE_OFF}")
                 before = st
@@ -929,8 +933,8 @@ class Run:
         still the same hub (else write nothing), then bring every node back
         to a known-good confirmed version: the last release this run applied
         to every node (only the recorded copy, unaltered), else each node's
-        version at the start of the run (dagon rollback where the other slot
-        holds it). Verifies every version. Returns the restore record."""
+        version at the start of the run, or MOVE_OFF for a node moved to it
+        (dagon rollback where the other slot holds it). Verifies every version. Returns the restore record."""
         rec = {"time": now(), "release": self.good and str(self.good[0]), "wrote": self.wrote}
         if self.start_state is None:  # the start check failed: nothing to compare with
             result = ("FAILED: wrote without a start state" if self.wrote else
@@ -968,7 +972,8 @@ class Run:
         return self.wait_settled({k: v for k in self.nodes}, "restore-after")
 
     def restore_start(self, rec, st):
-        start = {k: self.start_state[k]["version"] for k in self.nodes}
+        start = {k: MOVE_OFF if k in self.moved_off else self.start_state[k]["version"]
+                 for k in self.nodes}
         plan = []
         for k in self.nodes:
             if st[k]["version"] == start[k]:
@@ -2006,6 +2011,16 @@ def selftest_restore():
         rec = r.restore()
         assert rec["result"] == "ok" and rec["rollbacks"] == ["seg"], rec
         assert writes() == ["rollback"] and rec["status"]["seg"]["version"] == "2.0.1"
+
+        # Moved off, then a write stopped after erasing the start version's
+        # slot: back to MOVE_OFF, which the node still runs.
+        r = fresh()
+        r.moved_off = {"seg"}
+        edit(lambda st: st["nodes"].__setitem__("seg", {
+            "version": MOVE_OFF, "active": 1,
+            "slots": {"A": ["Written", "0.0.0"], "B": ["Confirmed", MOVE_OFF]}}))
+        rec = r.restore()
+        assert rec["result"] == "ok" and rec["rollbacks"] == [] and writes() == [], rec
 
         r = fresh()
         edit(lambda st: (partial(st), st["nodes"]["seg"]["slots"]["A"].__setitem__(0, "Reverted")))

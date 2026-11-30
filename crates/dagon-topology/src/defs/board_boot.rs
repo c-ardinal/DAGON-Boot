@@ -362,6 +362,14 @@ impl BoardDef {
         self.buses.iter().find(|b| b.id == id)
     }
 
+    /// The board's DAGON I2C bus (`[[bus]]` with `dagon = true`): the link
+    /// a boot core that has no other receives on.
+    pub fn dagon_i2c_bus(&self) -> Option<&BoardBus> {
+        self.buses
+            .iter()
+            .find(|b| b.dagon && b.kind == BusKind::I2c)
+    }
+
     pub fn device(&self, id: &str) -> Option<&BoardDevice> {
         self.devices.iter().find(|d| d.id == id)
     }

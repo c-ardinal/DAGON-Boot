@@ -106,6 +106,14 @@ pub trait BoardDef: BoardCore {
     /// The slot store plans every erase over these and the MCU's slot
     /// layouts.
     const ERASE_REGIONS: &'static [EraseRegion];
+    /// Whether the node's boot core receives: it does on the board's DAGON
+    /// I2C bus (`[[bus]]` with `dagon = true`, `DAGON_I2C_BUS` in a board
+    /// package's def.rs and in a node's wiring.rs), and on nothing else.
+    /// With it the app hands over to the boot core's update mode (REBOOT
+    /// mode 1); without it the app refuses that with E_UNSUPPORTED, so a
+    /// node would never wait in a boot core that cannot hear the hub. A
+    /// board that leaves it out keeps that refusal.
+    const BOOT_CORE_RECEIVES: bool = false;
 }
 
 /// A handle on the one flash driver (see the module docs).
@@ -116,13 +124,15 @@ pub type SharedFlash = dagon_mcu_common::shared::SharedFlash<F401Flash<'static>>
 pub(crate) fn open_store(
     flash: Peri<'static, FLASH>,
     regions: &'static [EraseRegion],
+    boot_core_receives: bool,
 ) -> Result<(Store, SharedFlash), LogError> {
     use dagon_mcu_common::shared::{driver, FlashDriver};
     static FLASH_DRIVER: StaticCell<FlashDriver<F401Flash<'static>>> = StaticCell::new();
     let driver = FLASH_DRIVER.init(driver(F401Flash::new(flash)));
     let flash = SharedFlash::new(driver, &layout::FLASH_REGIONS);
     let store = KindSStore::load(flash, &layout::LOG, layout::SLOTS, regions, ACTIVE)?
-        .with_cores(&layout::CORE_SLOTS, crate::trial::holds());
+        .with_cores(&layout::CORE_SLOTS, crate::trial::holds())
+        .with_update_mode(boot_core_receives);
     Ok((store, flash))
 }
 
@@ -245,7 +255,7 @@ pub fn start<B: BoardDef, const N: usize>(
     guard.time_masking(|| embassy_time::Instant::now().as_micros());
     #[cfg(feature = "erase-time")]
     crate::erase_clock::start();
-    let (store, flash) = open_store(parts.flash, B::ERASE_REGIONS)?;
+    let (store, flash) = open_store(parts.flash, B::ERASE_REGIONS, B::BOOT_CORE_RECEIVES)?;
     let period = watchdog_period_ms(on_trial(&store));
     install_watchdog(parts.iwdg, guard, period, &store);
     let taken = Taken {

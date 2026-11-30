@@ -75,12 +75,15 @@ pub(crate) fn link_addr(t: &Topology, id: &str) -> Option<u8> {
 /// when present, else its MCU's), which its `BoardDef` returns, and for an
 /// MCU with a DAGON boot loader `clock`, the `[[app.clock]]` setup the
 /// board the node names picks, which its start-up hands its HAL.
+/// `dagon_i2c_bus`: the node's board has a DAGON I2C bus (the MCU package
+/// tells from it whether its boot core receives).
 pub fn wiring_rs(
     t: &Topology,
     index: usize,
     flash_bytes: Option<u32>,
     regions: &[dagon_topology::defs::EraseRegionDef],
     clock: Option<&dagon_topology::defs::ClockSetup>,
+    dagon_i2c_bus: bool,
 ) -> String {
     let n = &t.nodes[index];
     let hub = n.role == Role::Coordinator;
@@ -141,7 +144,7 @@ pub fn wiring_rs(
          max_attempts: {att},\n    link: {link},\n    flash_bytes: {flash},\n}};\n\n\
          {addr}\n\
          /// The nodes this node's links reach, in the topology's link order.\n\
-         pub const REACHED: &[Reached] = &[\n{reached}];\n\n{regions}{clock}",
+         pub const REACHED: &[Reached] = &[\n{reached}];\n\n{regions}{bus}{clock}",
         topo = t.name,
         id = n.id,
         tag = n.tag,
@@ -149,6 +152,7 @@ pub fn wiring_rs(
         reached = reached(t, &n.id),
         addr = dagon_extension::gen::link_addr_rs(link_addr(t, &n.id)),
         regions = dagon_topology::defs::codegen::erase_regions_rs(regions),
+        bus = dagon_topology::defs::codegen::dagon_i2c_bus_rs(dagon_i2c_bus),
     )
 }
 
@@ -799,7 +803,9 @@ pub fn gen(
         let clock = reg
             .mcu(&n.mcu)
             .and_then(|m| m.clock_for(dagon_topology::defs::ClockStage::App, board));
-        let wiring = wiring_rs(t, index, flash, regions, clock);
+        // The boot core's link comes from the board the node names too.
+        let bus = board.is_some_and(|b| b.dagon_i2c_bus().is_some());
+        let wiring = wiring_rs(t, index, flash, regions, clock, bus);
         write(
             base,
             &format!("{dir}/src/wiring.rs"),

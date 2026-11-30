@@ -836,13 +836,13 @@ fn wiring_names_the_clock_the_board_picks_for_the_app() {
             .unwrap()
     };
     let ws = reg.board("waveshare-rp2040-touch-lcd-1.28");
-    let xtal = wiring_rs(&t, hub, None, &[], Some(on(ws)));
+    let xtal = wiring_rs(&t, hub, None, &[], Some(on(ws)), false);
     assert!(
         xtal.contains("pub const SOURCE: &str = \"crystal\";\n"),
         "{xtal}"
     );
     assert!(xtal.contains("(\"usb_fbdiv\", 120)"), "{xtal}");
-    let none = wiring_rs(&t, hub, None, &[], Some(on(None)));
+    let none = wiring_rs(&t, hub, None, &[], Some(on(None)), false);
     assert!(
         none.contains("pub const SOURCE: &str = \"internal\";\n"),
         "{none}"

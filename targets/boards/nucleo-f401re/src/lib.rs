@@ -183,6 +183,8 @@ mod hal {
         type UserIo = Io;
         const ERASE_REGIONS: &'static [EraseRegion] =
             &EraseRegion::table(crate::def::ERASE_REGIONS);
+        /// The boot core receives on the board's DAGON I2C bus (I2C3).
+        const BOOT_CORE_RECEIVES: bool = crate::def::DAGON_I2C_BUS;
 
         fn split(p: Peripherals) -> (DagonParts<Link>, Io) {
             let link = Link {

@@ -21,13 +21,19 @@
     /** The operation in the lock table. */
     control?: string;
     mainEl?: HTMLButtonElement;
+    /** The list opens above the button (the phone's bottom bar), no taller than the room above it. */
+    up?: boolean;
   }
 
-  let { label, onmain, off = false, pickName, options, onpick, pickOff = false, control, mainEl = $bindable(), offWhy, pickOffWhy }: Props = $props();
+  let { label, onmain, off = false, pickName, options, onpick, pickOff = false, control, mainEl = $bindable(), offWhy, pickOffWhy, up = false }: Props = $props();
   let open = $state(false);
   const none = $derived(pickOff || options.length === 0);
   let caret = $state<HTMLButtonElement>();
+  /** The room above the button when the list opens upward, in px. */
+  let room = $state(0);
   /** Escape gives the focus back to what opened the list. */
+  /** The margin kept between an upward list and the window's top edge, in px. */
+  const GAP = 8;
   function close() {
     if (open && document.activeElement?.closest('.list')) caret?.focus();
     open = false;
@@ -47,11 +53,13 @@
     aria-expanded={open}
     aria-disabled={none}
     onclick={() => {
-      if (!none) open = !open;
+      if (none) return;
+      if (!open && up && caret) room = Math.max(0, caret.getBoundingClientRect().top - GAP);
+      open = !open;
     }}><span><Icon name="chevron-down" size="var(--i-s)" /></span></button
   >
   {#if open}
-    <div transition:rise={{ dur: '--dur-quick' }} class="list" role="group" aria-label={pickName}>
+    <div transition:rise={{ dur: '--dur-quick' }} class="list" class:up role="group" aria-label={pickName} style:max-height={up ? `${room}px` : undefined}>
       {#each options as o (o.id)}
         <button
           class="row"
@@ -98,6 +106,10 @@
     border: 1px solid var(--c-paper);
     border-radius: var(--r-m);
     background: var(--c-layer-1);
+  }
+  .list.up {
+    top: auto;
+    bottom: 100%;
   }
   .row {
     display: flex;

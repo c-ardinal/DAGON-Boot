@@ -1,11 +1,10 @@
 <script lang="ts">
   import { DEFINE, HELP, HUB_TOGGLE, MENU, MODE, PRODUCT, SIM } from '../app/copy.ts';
   import { fade, rise, thumb } from '../app/motion.ts';
+  import { MODES, modeOff, modeOffWhy, pickMode, type Mode } from '../app/modeSwitch.ts';
   import { dismiss } from './dismiss.ts';
   import Icon from './Icon.svelte';
   import type { Snippet } from 'svelte';
-
-  type Mode = 'operate' | 'define';
 
   interface Props {
     mode?: Mode;
@@ -56,32 +55,20 @@
   }: Props = $props();
   /** The bar's height as it is laid out: the narrow tier wraps it onto more rows, and the help opens under it. */
   let barH = $state(0);
-
-  /** 定義 → 運用: the order the user works in. */
-  const MODES = [
-    ['define', MODE.define],
-    ['operate', MODE.operate],
-  ] as const;
-  const off = (m: Mode) => (modeLocked && mode !== m) || (m === 'operate' && operateLocked && mode !== m);
-
-  function pick(m: Mode) {
-    if (mode === m) return;
-    if (m === 'operate' && operateLocked && !modeLocked) return onlocked?.();
-    if (!off(m)) onmode?.(m);
-  }
+  const gate = $derived({ mode, modeLocked, operateLocked });
 </script>
 
 <!-- TopBar: brand left, the mode toggle on the bar's centre line in every mode, then what every sequence needs: edit tools (準備, gone under 1100 px of bar), main actions, the connection, ☰. -->
 <header bind:offsetHeight={barH}>
   <div class="left">
     <span class="brand" translate="no"><img class="mark" src="./icons/dagon-256.png" alt="" width="24" height="24" /><span class="name">{PRODUCT}</span></span>
-    {#if title}<span class="project" translate="no">{title}</span>{/if}
+    {#if title}<span class="project" translate="no" {title}>{title}</span>{/if}
     {#if sim}<span class="sim" role="note" aria-label={SIM.label} title={SIM.label}>{SIM.badge}</span>{/if}
   </div>
   {#if onmode}
     <div class="modes segmented" use:thumb role="radiogroup" aria-label={MODE.label}>
       {#each MODES as [m, label] (m)}
-        <button role="radio" aria-checked={mode === m} aria-disabled={off(m)} title={off(m) ? (modeLocked ? MODE.offWhy.locked : MODE.offWhy.operate) : undefined} onclick={() => pick(m)}>{label}</button>
+        <button role="radio" aria-checked={mode === m} aria-disabled={modeOff(gate, m)} title={modeOffWhy(gate, m)} onclick={() => pickMode(gate, m, onmode, onlocked)}>{label}</button>
       {/each}
     </div>
   {/if}
@@ -405,6 +392,22 @@
     }
     .modes {
       order: 3;
+    }
+  }
+  /* The phone tier: one row of the phone's header height. The mode toggle and the actions stand in the bottom bar (BottomNav.svelte), so the bar holds the brand's mark, the project's name (it gives way first, its full text on hover), the connection and ☰. */
+  @media (max-width: 767px) {
+    header {
+      flex-wrap: nowrap;
+      height: var(--h-header);
+      padding-block: 0;
+    }
+    .left {
+      flex: 1 1 0;
+      gap: var(--s-3);
+    }
+    .right {
+      flex: none;
+      flex-wrap: nowrap;
     }
   }
 </style>

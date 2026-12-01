@@ -868,6 +868,12 @@ export const MODE = {
   lockedProblems: { sentence: '構成を作成し問題を修正すると、書込が使用可能になります。' },
 } as const;
 
+/** The phone's bottom bar: the mode toggle and the view toggle, under the mode's actions. */
+export const PHONE_NAV = {
+  label: 'モードと表示形式',
+  view: '表示形式',
+} as const;
+
 /** Define mode. */
 export const DEFINE = {
   /** The parts column. */

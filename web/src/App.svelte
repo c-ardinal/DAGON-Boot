@@ -37,6 +37,7 @@
   import Drawer, { type DrawerTab } from './screens/Drawer.svelte';
   import DrawerBody from './screens/DrawerBody.svelte';
   import Focal from './screens/Focal.svelte';
+  import BottomNav from './screens/BottomNav.svelte';
   import Header from './screens/Header.svelte';
   import Icon from './screens/Icon.svelte';
   import LinkDialog from './screens/LinkDialog.svelte';
@@ -58,7 +59,7 @@
   import NodeList from './screens/define/NodeList.svelte';
   import Table from './screens/define/Table.svelte';
   import { devHub } from './serial/devHub.ts';
-  import { isNarrow, NARROW_QUERY } from './app/narrow.ts';
+  import { isNarrow, isPhone, NARROW_QUERY, PHONE_QUERY } from './app/narrow.ts';
   import { MediaQuery } from 'svelte/reactivity';
   import Unsupported from './Unsupported.svelte';
   import { dagonReady, versionText } from './wasm/dagon.ts';
@@ -164,7 +165,8 @@
 
   let helpOpen = $state(false);
   let helpKeys = $state(false);
-  let partsOpen = $state(true);
+  /** The parts window: open beside the graph; on a phone, closed until ノードの追加 asks for it, so the table comes first. */
+  let partsOpen = $state(!isPhone());
   let tableTab = $state(0);
   let genEl = $state<HTMLButtonElement>();
   let writeEl = $state<HTMLButtonElement>();
@@ -192,6 +194,10 @@
   let barNarrow = $state(false);
   /** The window is in the narrow tier (the stage stacks in the page). */
   const narrowTier = new MediaQuery(NARROW_QUERY, false);
+  /** The window is in the phone tier: the mode toggle, the view toggle and the actions stand in the bottom bar. */
+  const phoneTier = new MediaQuery(PHONE_QUERY, false);
+  /** The bottom bar is on the page (a project is open on a phone). */
+  const bottomBar = $derived(phoneTier.current && ws.screen === 'work');
   $effect(() => {
     const bar = document.querySelector('.frame > header');
     if (!bar) return;
@@ -437,6 +443,7 @@
       options={writes.versionChoices.map((c) => (c.id === 'latest' && c.label !== WRITE.latest ? { ...c, note: WRITE.latest } : c))}
       pickOff={!WRITABLE.has(op.state)}
       onpick={(id) => void writes.writeVersion(id)}
+      up={bottomBar}
       bind:mainEl={writeEl}
     />
   {/if}
@@ -479,21 +486,21 @@
   <a class="skip" href="#canvas">{SKIP.canvas}</a>
   <a class="skip" href="#band">{SKIP.next}</a>
   <!-- The DOM follows the visual order of each layout, so Tab order matches what is seen. -->
-  <div class="frame" data-locks={gate.locksNow} class:work={ws.screen === 'work'} class:modal={ws.restartOpen || ws.autosave.asking !== null}>
+  <div class="frame" data-locks={gate.locksNow} class:work={ws.screen === 'work'} class:phone={bottomBar} class:modal={ws.restartOpen || ws.autosave.asking !== null}>
     <Header
       sim={simulated}
       mode={ws.mode}
-      onmode={ws.screen === 'start' ? undefined : (v) => ws.switchMode(v)}
+      onmode={ws.screen === 'start' || bottomBar ? undefined : (v) => ws.switchMode(v)}
       {modeLocked}
       operateLocked={d.operable !== 'ok'}
       onlocked={() => ws.lock(d.operable)}
       menuOpen={ws.menuOpen}
       onmenu={() => ((ws.menuOpen = !ws.menuOpen), ws.menuOpen && (agentLink.bubbleOpen = false))}
-      actions={ws.screen === 'work' ? actions : undefined}
+      actions={ws.screen === 'work' && !bottomBar ? actions : undefined}
       bind:helpOpen
       {helpKeys}
       title={ws.screen === 'work' ? (d.doc.topo.name ?? '') : ''}
-      edit={ws.screen === 'work' && !barNarrow ? { canUndo: d.canUndo, canRedo: d.canRedo, onundo: () => d.undo(), onredo: () => d.redo(), view: d.view, onview: (v) => (d.view = v) } : undefined}
+      edit={ws.screen === 'work' && !barNarrow && !bottomBar ? { canUndo: d.canUndo, canRedo: d.canRedo, onundo: () => d.undo(), onredo: () => d.redo(), view: d.view, onview: (v) => (d.view = v) } : undefined}
       hub={ws.screen === 'work' ? { connected, locked: ov.hubLocked, hint: op.state === 'idle' || op.state === 'choosing' ? band.sentence : undefined, onpress: toggleHub } : undefined}
     >
       {#snippet menu()}
@@ -504,7 +511,7 @@
       <StartScreen s={ws.start} served={cli.state === 'ready'} />
     {:else}
       <!-- The canvas's box is the whole stage, whatever floats over it. Three columns float over the free part: each column stacks what shares a side, so they cannot overlap. -->
-      <div in:fade class="stage">
+      <div in:fade class="stage" class:table={ws.mode === 'define' && d.view === 'table'}>
         <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
         <main id="canvas" tabindex="-1" aria-describedby="canvas-help" onpointerdown={(e) => (pressAt = { x: e.clientX, y: e.clientY })} onclick={canvasPress}>
           <p id="canvas-help" class="visually-hidden">{CANVAS.describe}</p>
@@ -533,7 +540,7 @@
           </div>
           <div class="col mid" bind:this={midEl}>
             {#if ws.mode === 'define' && d.view === 'table'}
-              <div transition:fade class="edit-area table" data-control="edit"><Table {d} bind:tab={tableTab} onaddnode={() => document.querySelector<HTMLElement>('#list-h')?.focus()} /></div>
+              <div transition:fade class="edit-area table" data-control="edit"><Table {d} bind:tab={tableTab} onaddnode={() => ((partsOpen = true), void tick().then(() => document.querySelector<HTMLElement>('#list-h')?.focus()))} /></div>
             {/if}
             {#if ov.stopOpen && ov.stopNode && op.wentBack}
               {@const node = ov.stopNode}
@@ -594,6 +601,10 @@
       </div>
     {/if}
   </div>
+  {#if bottomBar}
+    <!-- The phone tier: the mode's actions, the mode toggle and the view toggle at the window's foot, after the page in the DOM as on the screen. -->
+    <BottomNav mode={ws.mode} onmode={(v) => ws.switchMode(v)} {modeLocked} operateLocked={d.operable !== 'ok'} onlocked={() => ws.lock(d.operable)} view={d.view} onview={(v) => (d.view = v)} {actions} />
+  {/if}
   <!-- Fixed, so the hidden chooser never adds a line under the full-height frame. -->
   <input
     class="visually-hidden"
@@ -848,6 +859,15 @@
     }
     .dock {
       overflow: visible;
+    }
+  }
+  /* The phone tier: the bottom bar keeps its own room after the frame, so the frame is as tall as its content; in 準備's table the canvas holds nothing and takes no room, the table standing under the header. */
+  @media (max-width: 767px) {
+    .frame.phone {
+      min-height: 0;
+    }
+    .stage.table main {
+      height: auto;
     }
   }
 </style>

@@ -58,6 +58,9 @@ struct Requester {
     resp: [u8; RESP_BUF],
     resp_len: usize,
     resp_reboot: Option<u32>,
+    /// Whether the last request was served (answered OK), as the session
+    /// decided it: the protocol's reply may rewrite the status byte.
+    served: bool,
     /// HELLO `max_payload` of the requester; none before its HELLO.
     peer_max: Option<u16>,
 }
@@ -68,6 +71,7 @@ impl Requester {
         resp: [0; RESP_BUF],
         resp_len: 0,
         resp_reboot: None,
+        served: false,
         peer_max: None,
     };
 }
@@ -445,6 +449,15 @@ impl<
         self.end_session(AbortCause::Timeout);
     }
 
+    /// Whether a transfer is in progress (offered, its header or body
+    /// being taken). A refusal that ends it (a header that does not
+    /// check, a store that fails, a body that does not verify) leaves it
+    /// false whatever status answered it: a protocol that keeps a
+    /// transfer of its own follows this, not the status.
+    pub fn transfer_open(&self) -> bool {
+        self.session.state() != session::State::Idle
+    }
+
     /// The node's clock reads `now_us` (microseconds, monotonic): a
     /// transfer whose own link had no request served (answered OK, or a
     /// repeat of one) for [`IDLE_TIMEOUT_MS`] is dropped; refused requests
@@ -513,6 +526,7 @@ impl<
         if self.links[on].last != Some((seq, cmd)) {
             let handled = self.dispatch(cmd, payload);
             let link = &mut self.links[on];
+            link.served = handled.is_ok();
             let (len, reboot) = match handled {
                 Ok((body, reboot)) => {
                     link.resp[P::PAYLOAD_AT] = Status::Ok as u8;
@@ -531,8 +545,10 @@ impl<
             link.last = Some((seq, cmd));
         }
         let link = &self.links[on];
-        // Only a request served (or its repeat) keeps the transfer going.
-        self.xfer_kept = on == self.xfer_link && link.resp[P::PAYLOAD_AT] == Status::Ok as u8;
+        // Only a request served (or its repeat) keeps the transfer going:
+        // the session's own outcome, not the reply's bytes, which the
+        // protocol may have rewritten.
+        self.xfer_kept = on == self.xfer_link && link.served;
         if self.xfer_kept {
             self.xfer_heard_us = self.now_us;
         }

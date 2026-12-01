@@ -1,0 +1,31 @@
+[package]
+name = "uds-can"
+version = "0.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Sample: UDS (ISO 14229) over ISO-TP on CAN carrying DAGON's update session, through the agent's ports"
+
+# Standalone: a sample, outside the host workspace. Its library is no_std;
+# its tests run on the host against the simulator:
+#   cargo test
+[workspace]
+
+[dependencies]
+dagon-agent = { path = "../../crates/dagon-agent" }
+dagon-boot = { path = "../../crates/dagon-boot" }
+dagon-events = { path = "../../crates/dagon-events" }
+dagon-format = { path = "../../crates/dagon-format" }
+dagon-port = { path = "../../crates/dagon-port" }
+dagon-proto = { path = "../../crates/dagon-proto" }
+
+[dev-dependencies]
+critical-section = { version = "1.1", features = ["std"] }
+# The boot hook's test runs DAGON's real boot core on its boot test bench
+# (crates/dagon-core/tests/bench).
+dagon-core = { path = "../../crates/dagon-core" }
+dagon-ed25519 = { path = "../../crates/dagon-ed25519", features = ["compact"] }
+# The simulated node the harness drives over simulated CAN frames.
+dagon-sim = { path = "../../crates/dagon-sim" }
+dagon-sign = { path = "../../crates/dagon-sign" }
+ed25519-compact = { version = "2.6", default-features = false }

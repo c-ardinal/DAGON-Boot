@@ -611,6 +611,42 @@ fn a_rollback_the_boot_core_made_is_replayed() {
     );
 }
 
+/// A transfer is open from its offer until its end or a refusal that
+/// ends it; a refusal that leaves it (a chunk out of place) keeps it open.
+#[test]
+fn a_transfer_is_open_from_its_offer_until_it_ends() {
+    let mut n = Node::new(Probe::default());
+    assert!(!n.agent.transfer_open());
+    let mut b = [0u8; 32];
+    let len = XferBegin {
+        target: target::APP,
+        slot: 1,
+        total_len: 600,
+        hdr_len: 512,
+    }
+    .encode(&mut b)
+    .unwrap();
+    assert_eq!(
+        ask(&mut n.agent, 1, Cmd::XferBegin, &b[..len]).0,
+        Status::Ok
+    );
+    assert!(n.agent.transfer_open());
+    let mut c = [0u8; 32];
+    let len = XferChunk {
+        offset: 7,
+        data: &[0; 4],
+    }
+    .encode(&mut c)
+    .unwrap();
+    assert_eq!(
+        ask(&mut n.agent, 2, Cmd::XferHdr, &c[..len]).0,
+        Status::Range
+    );
+    assert!(n.agent.transfer_open(), "a chunk out of place keeps it");
+    n.agent.abort();
+    assert!(!n.agent.transfer_open());
+}
+
 #[test]
 fn tampered_header_is_rejected_without_erase() {
     let mut n = Node::new(Probe::default());
@@ -618,6 +654,7 @@ fn tampered_header_is_rejected_without_erase() {
     img[0x018] ^= 1;
     assert_eq!(n.transfer(1, &img), Status::Signature);
     assert_eq!(n.store().erases, 0);
+    assert!(!n.agent.transfer_open(), "the refusal ended the transfer");
     let ev = dedup(n.events());
     assert_eq!(
         ev[ev.len() - 2..],
@@ -1519,4 +1556,104 @@ fn another_protocol_carries_the_requests_and_the_guards_still_run() {
     assert_eq!(msg(&mut a, &[0xFF, 1]), Some(vec![0xEE]), "its refusal");
     assert_eq!(msg(&mut a, &[1]), None, "dropped");
     assert!(*bare.decoded.borrow() >= 5);
+}
+
+/// `Bare`, but its reply rewrites the status byte in place (as a protocol
+/// that answers in its own codes does): 0 becomes 0x80.
+#[derive(Default, Clone)]
+struct Recoded(Bare);
+
+impl dagon_agent::UpdateProtocol for Recoded {
+    const ID: u8 = 0x81;
+    const PAYLOAD_AT: usize = Bare::PAYLOAD_AT;
+
+    fn decode<'a>(&mut self, m: &'a [u8], max_payload: usize) -> dagon_agent::Decoded<'a> {
+        self.0.decode(m, max_payload)
+    }
+
+    fn refusal(&mut self, m: &[u8], out: &mut [u8]) -> Option<usize> {
+        self.0.refusal(m, out)
+    }
+
+    fn reply(&mut self, seq: u8, cmd: u8, out: &mut [u8], len: usize) -> Option<usize> {
+        let n = self.0.reply(seq, cmd, out, len)?;
+        let at = &mut out[Self::PAYLOAD_AT];
+        if *at == Status::Ok as u8 {
+            *at = 0x80;
+        }
+        Some(n)
+    }
+}
+
+type RecodedAgent = Agent<
+    &'static RefCell<Mem>,
+    Chain,
+    Ed25519Compact,
+    dagon_agent::writer::App,
+    1,
+    dagon_format::Software,
+    dagon_agent::NoDiagnostics,
+    Recoded,
+>;
+
+/// A transfer whose requests are served keeps going past the idle timeout
+/// in all: what keeps it is the session's own outcome, whatever bytes the
+/// protocol's reply carries.
+#[test]
+fn served_requests_keep_the_transfer_whatever_the_reply_bytes() {
+    use dagon_agent::UpdateProtocol;
+    let mut a: RecodedAgent = Agent::with_ports(
+        config(),
+        verifier(),
+        &*Box::leak(Box::new(RefCell::new(Mem::new()))),
+        chain(Probe::default()),
+        dagon_format::Software,
+        dagon_agent::NoDiagnostics,
+        Recoded::default(),
+    );
+    // One request every 4 s, its reply leaving at once: the whole
+    // transfer takes well over the idle timeout.
+    let step_us = u64::from(dagon_agent::IDLE_TIMEOUT_MS) * 1_000 * 2 / 5;
+    let mut seq = 0u8;
+    let mut send = |a: &mut RecodedAgent, cmd: Cmd, p: &[u8]| {
+        seq += 1;
+        let now = u64::from(seq) * step_us;
+        a.tick(now);
+        let m = [&[seq, cmd as u8], p].concat();
+        let at = a.handle(&m).expect("answered").frame[Recoded::PAYLOAD_AT];
+        a.reply_left(now);
+        at
+    };
+    let img = image(1, &body());
+    let mut b = [0u8; 300];
+    let n = XferBegin {
+        target: target::APP,
+        slot: 1,
+        total_len: img.len() as u32,
+        hdr_len: 512,
+    }
+    .encode(&mut b)
+    .unwrap();
+    assert_eq!(send(&mut a, Cmd::XferBegin, &b[..n]), 0x80);
+    for (i, data) in img[..512].chunks(128).enumerate() {
+        let offset = (i * 128) as u32;
+        let n = XferChunk { offset, data }.encode(&mut b).unwrap();
+        assert_eq!(
+            send(&mut a, Cmd::XferHdr, &b[..n]),
+            0x80,
+            "header at {offset}"
+        );
+    }
+    for (i, data) in img[512..].chunks(128).enumerate() {
+        let offset = (i * 128) as u32;
+        let n = XferChunk { offset, data }.encode(&mut b).unwrap();
+        assert_eq!(
+            send(&mut a, Cmd::XferData, &b[..n]),
+            0x80,
+            "body at {offset}"
+        );
+    }
+    assert!(a.transfer_open());
+    assert_eq!(send(&mut a, Cmd::XferEnd, &[]), 0x80);
+    assert!(!a.transfer_open());
 }

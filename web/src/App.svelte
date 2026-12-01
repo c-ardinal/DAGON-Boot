@@ -443,6 +443,7 @@
       options={writes.versionChoices.map((c) => (c.id === 'latest' && c.label !== WRITE.latest ? { ...c, note: WRITE.latest } : c))}
       pickOff={!WRITABLE.has(op.state)}
       onpick={(id) => void writes.writeVersion(id)}
+      up={bottomBar}
       bind:mainEl={writeEl}
     />
   {/if}

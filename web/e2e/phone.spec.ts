@@ -121,3 +121,29 @@ for (const [w, h] of [[1440, 900], [1024, 768], [768, 800]] as const) {
     await expect(page.locator('header .modes')).toBeVisible();
   });
 }
+
+for (const [w, h] of [[375, 667], [320, 568]] as const) {
+  test(`phone ${w}x${h}: the version list of 書込 opens above the bottom bar, every row inside the window`, async ({ page }) => {
+    await page.setViewportSize({ width: w, height: h });
+    await openSample(page, 'sim');
+    await nav(page).getByRole('radio', { name: '書込' }).click();
+    await page.locator('header').getByRole('button', { name: '接続' }).click();
+    await page.locator('.st-alive').first().waitFor({ timeout: 60_000 });
+    const caret = bottomBar(page).locator('.split .caret');
+    await expect(caret).toHaveAttribute('aria-disabled', 'false', { timeout: 30_000 });
+    await caret.click();
+    const list = bottomBar(page).locator('.split .list');
+    await expect(list).toBeVisible();
+    await page.waitForTimeout(400);
+    const [l, c] = [(await list.boundingBox())!, (await caret.boundingBox())!];
+    // Above the button, below the window's top edge: no row out of reach under the fixed bar.
+    expect(l.y + l.height).toBeLessThanOrEqual(c.y + 0.5);
+    expect(l.y).toBeGreaterThanOrEqual(-0.5);
+    // The last row scrolls into the list's own view and is pressed there.
+    const last = list.locator('.row').last();
+    await last.scrollIntoViewIfNeeded();
+    const r = (await last.boundingBox())!;
+    expect(r.y).toBeGreaterThanOrEqual(-0.5);
+    expect(r.y + r.height).toBeLessThanOrEqual(c.y + 0.5);
+  });
+}

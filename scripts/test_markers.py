@@ -54,7 +54,7 @@ COMPILED = [(what, re.compile(p)) for what, p in MARKERS]
 # The one notice naming the event, word for word, in the READMEs only (the site carries no dated notice);
 # no pattern is loosened for it. Its two sentences sit on two lines.
 NOTICE_JA_LINES = (
-    '2026/11/8現在、"Built with Claude: Japan 2026"向けに3種類のマイコンだけがサポートされているα版の状態です。',
+    '2026/11/8現在、"Built with Claude: Japan 2026"を対象に3種類のマイコンだけがサポートされているアルファバージョンの状態です。',
     "正式リリースまでに破壊的変更が行われるリスクが有ることをご理解下さい。",
 )
 NOTICE_EN_LINES = (

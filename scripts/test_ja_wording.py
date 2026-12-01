@@ -15,7 +15,7 @@ DOC = "site/src/content/docs/how-to/a.md"
 CODE = "crates/x/src/lib.rs"
 # The audited seed (lex1-5 and the Console's lexicon) plus できる, one entry per verb and
 # conjugation class; a change here is a lexicon change.
-INVENTORY = {"retired": 3, "joint": 3, "native": 213}
+INVENTORY = {"retired": 5, "joint": 3, "native": 230}
 PLANTED = {
     "更新できます": "できる",
     "使います": "使う",
@@ -26,6 +26,9 @@ PLANTED = {
     "名前": "名前",
     "すべて": "すべて",
     "確かめます": "確かめる",
+    "最新版": "版",
+    "3台のノード": "台",
+    "設定を扱います": "扱う",
 }
 
 # Every dictionary form the lexicon held at 0da0fa07 (git show 0da0fa07:scripts/ja_wording.toml),
@@ -77,6 +80,22 @@ class Rules(unittest.TestCase):
         self.assertIn(("retired", "親機"), kinds(CODE, "// 親機に接続します"))
         self.assertIn(("retired", "作り"), kinds(CODE, "// フォルダを作ります"))
         self.assertEqual(kinds(CODE, "// 書込中 書込済 書込不可"), [])
+
+    def test_ban_on_han_catches_every_compound(self):
+        for word in ["版", "新版", "旧版", "前版", "各版", "全版", "初版", "最新版", "α版", "版番号"]:
+            self.assertIn(("retired", "版"), kinds(CODE, "// " + word), word)
+        self.assertEqual(kinds(CODE, "// 最新バージョン 旧バージョン"), [])
+
+    def test_the_device_counter_is_caught_and_other_words_with_it_are_not(self):
+        for word in ["1台", "3台目", "2台以降", "台数"]:
+            self.assertIn(("retired", "台"), kinds(CODE, "// " + word), word)
+        self.assertEqual(kinds(CODE, "// 土台 舞台 台帳"), [])
+
+    def test_a_bare_line_and_the_native_on_top_are_caught(self):
+        self.assertIn(("native", "線"), kinds(CODE, "// リセット線を操作します"))
+        self.assertEqual(kinds(CODE, "// リセットの信号線と配線と無線"), [])
+        self.assertIn(("native", "の上"), kinds(CODE, "// ストアの上で実行します"))
+        self.assertEqual(kinds(CODE, "// ボード上で実行します"), [])
 
     def test_three_chained_no_are_caught_and_two_are_not(self):
         self.assertIn("no-chain", [k for k, _ in kinds(CODE, "// ノードの設定の一覧の項目")])

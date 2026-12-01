@@ -229,3 +229,102 @@ text = "\"### 1.1 名前\", \"| ノード |\", \"- 名前\", \"**名前。** DAG
 kind = "native"
 word = "名前"
 reason = "A site test's own pattern or input: the words a page check looks for, not text a reader sees."
+
+# Tests that list the words they refuse (版, 台, 線, 扱う): each holds the word it looks for.
+[[allow]]
+path = "site/scripts/test_site.py"
+text = "\"同様です\", \"だけで扱えます\""
+kind = "native"
+word = "扱え"
+reason = "A site test's own pattern or input: the words a page check looks for, not text a reader sees."
+
+[[allow]]
+path = "crates/dagon-cli/src/scaffold/tests.rs"
+text = "\"PRIVATE KEY\", \"台\"]"
+kind = "retired"
+word = "台"
+reason = "A test's list of words the scaffold must never write; it holds the word it refuses."
+
+[[allow]]
+path = "samples/rp2040-round-lcd/screen/src/tests.rs"
+text = "バージョン, never 版; ノード, never 台;"
+kind = "retired"
+word = "版"
+reason = "The screen test's own list of words the sample's screen and README must never show; it holds the words it refuses."
+
+[[allow]]
+path = "samples/rp2040-round-lcd/screen/src/tests.rs"
+text = "バージョン, never 版; ノード, never 台;"
+kind = "retired"
+word = "台"
+reason = "The screen test's own list of words the sample's screen and README must never show; it holds the words it refuses."
+
+[[allow]]
+path = "samples/rp2040-round-lcd/screen/src/tests.rs"
+text = "!w.contains('版') && !w.contains('台')"
+kind = "retired"
+word = "版"
+reason = "The screen test's own list of words the sample's screen and README must never show; it holds the words it refuses."
+
+[[allow]]
+path = "samples/rp2040-round-lcd/screen/src/tests.rs"
+text = "!w.contains('版') && !w.contains('台')"
+kind = "retired"
+word = "台"
+reason = "The screen test's own list of words the sample's screen and README must never show; it holds the words it refuses."
+
+[[allow]]
+path = "samples/rp2040-round-lcd/screen/src/tests.rs"
+text = "!readme.contains('版') && !readme.contains('台')"
+kind = "retired"
+word = "版"
+reason = "The screen test's own list of words the sample's screen and README must never show; it holds the words it refuses."
+
+[[allow]]
+path = "samples/rp2040-round-lcd/screen/src/tests.rs"
+text = "!readme.contains('版') && !readme.contains('台')"
+kind = "retired"
+word = "台"
+reason = "The screen test's own list of words the sample's screen and README must never show; it holds the words it refuses."
+
+[[allow]]
+path = "web/src/app/copy.test.ts"
+text = "never 台, 線 alone or 版"
+kind = "retired"
+word = "台"
+reason = "The Console copy test's own name and pattern for the words the screen must never show; it holds the words it refuses."
+
+[[allow]]
+path = "web/src/app/copy.test.ts"
+text = "never 台, 線 alone or 版"
+kind = "native"
+word = "線"
+reason = "The Console copy test's own name and pattern for the words the screen must never show; it holds the words it refuses."
+
+[[allow]]
+path = "web/src/app/copy.test.ts"
+text = "never 台, 線 alone or 版"
+kind = "retired"
+word = "版"
+reason = "The Console copy test's own name and pattern for the words the screen must never show; it holds the words it refuses."
+
+[[allow]]
+path = "web/src/app/copy.test.ts"
+text = "/台|版|(?<![配本])線(?!表)/"
+kind = "retired"
+word = "台"
+reason = "The Console copy test's own name and pattern for the words the screen must never show; it holds the words it refuses."
+
+[[allow]]
+path = "web/src/app/copy.test.ts"
+text = "/台|版|(?<![配本])線(?!表)/"
+kind = "retired"
+word = "版"
+reason = "The Console copy test's own name and pattern for the words the screen must never show; it holds the words it refuses."
+
+[[allow]]
+path = "web/src/app/copy.test.ts"
+text = "/台|版|(?<![配本])線(?!表)/"
+kind = "native"
+word = "線"
+reason = "The Console copy test's own name and pattern for the words the screen must never show; it holds the words it refuses."

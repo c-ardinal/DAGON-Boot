@@ -254,8 +254,13 @@ flag = { unverified = "register" }
 # programming", sector erase time, max, at x8 parallelism: 16 KiB 800 ms,
 # 64 KiB 2400 ms, 128 KiB 4 s). x8 is the slowest row of the table, so the
 # values hold at any PSIZE (x32, which embassy-stm32 sets: 500 ms, 1100 ms,
-# 2 s). The masking budget of DAGON's own code is to be measured on the
-# board.
+# 2 s). Measured on the board by the steps of lifecycle-events 11.3
+# (NUCLEO-F401RE, samples/hardware-test/measure.py erase-time): the longest
+# 128 KiB sector erase 1,944.9 ms (within 4 s); the clock does not run on
+# through an erase (1,835 ms lost), so the IWDG counts from the request's
+# kick: the longest gap between kicks 2,507 ms, 5,493 ms left of the
+# 8,000 ms period (twice the longest erase is 8,000 ms, the period); the
+# link answers again 1 ms after the erase.
 [execution]
 # Twice the longest interrupt mask measured on the board (NUCLEO-F401RE:
 # 181 us, 799 spans timed; samples/hardware-test/measure.py masked-time,

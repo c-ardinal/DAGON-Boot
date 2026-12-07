@@ -16,7 +16,15 @@ export const BLE_CHUNK_MAX = 244;
 export const BLE_CHUNK_MIN = 20;
 
 /** The parts of a BluetoothDevice the transport uses (a stand-in in tests). */
-export type BleDevice = Pick<BluetoothDevice, 'gatt'> & Partial<Pick<BluetoothDevice, 'addEventListener'>>;
+export type BleDevice = Pick<BluetoothDevice, 'gatt'> & Partial<Pick<BluetoothDevice, 'addEventListener' | 'id'>>;
+
+/**
+ * The transport that holds each device's connection, by the device's id (its GATT server when it has
+ * none). One device has one GATT connection in the browser: closing a transport a newer one replaced
+ * must not disconnect the newer one.
+ */
+const owners = new Map<unknown, WebBluetoothTransport>();
+const keyOf = (d: BleDevice): unknown => d.id ?? d.gatt;
 
 export class WebBluetoothTransport implements Transport {
   /** The node holds one reply of a UART frame's size (ble.rs TX_BYTES). */
@@ -58,6 +66,7 @@ export class WebBluetoothTransport implements Transport {
     const gatt = this.device.gatt;
     if (!gatt) throw new Error('no GATT server');
     this.closing = false;
+    owners.set(keyOf(this.device), this);
     const server = await gatt.connect();
     const service = await server.getPrimaryService(BLE_SERVICE);
     const [rx, tx] = await Promise.all([service.getCharacteristic(BLE_RX), service.getCharacteristic(BLE_TX)]);
@@ -76,8 +85,13 @@ export class WebBluetoothTransport implements Transport {
     this.tx = null;
     this.rx = null;
     tx?.removeEventListener('characteristicvaluechanged', this.notified);
-    await tx?.stopNotifications().catch(() => undefined);
-    this.device.gatt?.disconnect();
+    // A newer transport of the same device holds the connection (and the same characteristics):
+    // only this one's listener goes.
+    if (owners.get(keyOf(this.device)) === this) {
+      owners.delete(keyOf(this.device));
+      await tx?.stopNotifications().catch(() => undefined);
+      this.device.gatt?.disconnect();
+    }
     this.queue.clear();
     this.decoder?.free();
     this.decoder = null;

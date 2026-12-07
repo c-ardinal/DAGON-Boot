@@ -150,6 +150,25 @@ describe('WebBluetoothTransport', () => {
     expect(lost).toBe(1);
   });
 
+  test('closing a transport the same device’s newer one replaced keeps the newer connection', async () => {
+    const f = fakeDevice();
+    const old = new WebBluetoothTransport(f.device);
+    let lost = 0;
+    old.onLost = () => lost++;
+    await old.open();
+    const t = new WebBluetoothTransport(f.device);
+    await t.open();
+    await old.close();
+    expect(f.connected()).toBe(true);
+    expect(f.tx.notifying).toBe(true);
+    expect(lost).toBe(0);
+    await t.write(hello());
+    f.tx.notify(hello());
+    expect(await t.read(10)).not.toBeNull();
+    await t.close();
+    expect(f.connected()).toBe(false);
+  });
+
   test('chooseBle asks for devices with the DAGON service', async () => {
     const f = fakeDevice();
     let asked: unknown = null;

@@ -924,7 +924,13 @@ impl<'a> Ctx<'a> {
     fn v10_every_node(&mut self) {
         let first = self.coordinator().map(|c| c.id.as_str());
         for n in self.t.nodes.iter().filter(|n| Some(n.id.as_str()) != first) {
-            let Some(c) = self.reg.mcu(&n.mcu).and_then(|m| m.coordinator.as_ref()) else {
+            // An MCU without a PIO runs no PIO UART: its ends are its own UARTs.
+            let Some(c) = self
+                .reg
+                .mcu(&n.mcu)
+                .and_then(|m| m.coordinator.as_ref())
+                .filter(|c| c.pio_state_machines > 0)
+            else {
                 continue;
             };
             let pio_links = self

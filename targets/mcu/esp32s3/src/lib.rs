@@ -34,6 +34,7 @@ pub mod rwdt;
 pub mod serve;
 pub mod store;
 pub mod trial;
+pub mod wifi;
 
 #[cfg(all(target_arch = "xtensa", feature = "hal"))]
 pub mod boot;

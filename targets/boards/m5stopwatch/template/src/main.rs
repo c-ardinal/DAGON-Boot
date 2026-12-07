@@ -25,6 +25,10 @@ const UPLINK: Kind = {{uplink}};
 const DOWNLINKS: &[Kind] = &[{{downlinks}}];
 const _: () = links::require_uplink(UPLINK);
 const _: () = links::require_downlinks(DOWNLINKS);
+const _: () = assert!(
+    !matches!(UPLINK, Kind::WifiTcp) || cfg!(feature = "wifi-tcp"),
+    "the wifi-tcp uplink needs the crate's wifi-tcp feature (dagon gen lists it in Cargo.toml)"
+);
 
 /// Every task of the application registers here; the watchdog is fed only
 /// while none of them is overdue.
@@ -35,11 +39,24 @@ async fn main(spawner: Spawner) {
     let mut p = esp_hal::init(esp_hal::Config::default());
     let armed = node::arm_watchdog(p.RTC_TIMER.reborrow());
     esp_rtos::start(TimerGroup::new(p.TIMG0).timer0, p.FROM_CPU_INTR0);
+    #[cfg(not(feature = "wifi-tcp"))]
     board::start(
         armed,
         dagon_pins!(p),
         NodeConfig::app(app::dagon()),
         &LIVENESS,
+    );
+    // The wifi-tcp uplink too: the Wi-Fi station runs on this executor.
+    #[cfg(feature = "wifi-tcp")]
+    board::start_wifi_tcp(
+        armed,
+        dagon_pins!(p),
+        NodeConfig::app(app::dagon()),
+        &LIVENESS,
+        node::WifiPeripherals {
+            wifi: p.WIFI,
+            station: spawner,
+        },
     );
     app::start(spawner, &LIVENESS);
 }

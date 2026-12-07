@@ -221,6 +221,27 @@ pub fn start(
     cfg: NodeConfig,
     liveness: &'static Liveness,
 ) -> node::AppEvents {
+    let (p, irq) = node_peripherals(pins);
+    node::start(armed, p, irq, cfg, liveness)
+}
+
+/// [`start`] with the wifi-tcp uplink too (`node::start_wifi_tcp`): the
+/// station joins the network the build names and the node serves one TCP
+/// connection beside the rear UART and USB-C.
+#[cfg(feature = "wifi-tcp")]
+pub fn start_wifi_tcp(
+    armed: WatchdogArmed,
+    pins: DagonPins,
+    cfg: NodeConfig,
+    liveness: &'static Liveness,
+    wifi: node::WifiPeripherals,
+) -> node::AppEvents {
+    let (p, irq) = node_peripherals(pins);
+    node::start_wifi_tcp(armed, p, irq, cfg, liveness, wifi)
+}
+
+/// Puts the internal bus into [`SYS_I2C`] and hands the rest to the node.
+fn node_peripherals(pins: DagonPins) -> (NodePeripherals<'static>, FROM_CPU_INTR1<'static>) {
     static BOARD: StaticCell<M5StopWatch> = StaticCell::new();
     // Without the bus the bring-up finds nothing to drive: the rear pins
     // keep their default (UART).
@@ -234,7 +255,7 @@ pub fn start(
         board: BOARD.init(M5StopWatch),
         board_extension: None,
     };
-    node::start(armed, p, pins.link_irq, cfg, liveness)
+    (p, pins.link_irq)
 }
 
 /// Text console on both the rear UART and USB Serial/JTAG (USB-C). The USB

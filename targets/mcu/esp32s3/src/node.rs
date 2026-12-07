@@ -21,6 +21,8 @@
 //!   watchdog; the slot store feeds it through a handle while it erases.
 //! - REBOOT: the reset follows the reply after the delay `allow_reboot_now`
 //!   asked for, the link task idle and feeding meanwhile.
+//! - With the `wifi-tcp` feature ([`start_wifi_tcp`]) a third uplink, one
+//!   TCP connection over Wi-Fi (`crate::wifi`), is served the same way.
 //! - UART and USB receivers drop a partial frame after 20 ms without a byte
 //!   (inclusive). Bytes of one read share its completion time; after a
 //!   synchronous section of 20 ms or more any partial frame is dropped, since
@@ -56,7 +58,7 @@ use dagon_node::hooks::{node_chain, published, run_start, Events, Taken};
 use dagon_port::{BootSelectV, Recovery, Reset, Watchdog};
 use dagon_proto::payload::SlotState;
 use embassy_executor::{SendSpawner, Spawner};
-use embassy_futures::select::{select3, Either3};
+use embassy_futures::select::{select4, Either4};
 use embassy_time::{Duration, Instant, Timer};
 use esp_bootloader_esp_idf::partitions::FlashStorage;
 use esp_hal::{
@@ -183,10 +185,7 @@ pub fn plain_board(
 
 /// Milliseconds since boot, wrapping: the time base of [`Liveness`] deadlines
 /// (the one the watchdog checks them against).
-pub fn now_ms() -> u32 {
-    use dagon_events::Clock;
-    (EspClock.now_us() / 1000) as u32
-}
+pub use crate::sys::now_ms;
 
 /// What the link task starts with besides the peripherals.
 struct Start {
@@ -202,11 +201,52 @@ struct Start {
 /// partition table does not match, the task stops and the watchdog resets
 /// the chip.
 pub fn start(
+    armed: WatchdogArmed,
+    p: NodePeripherals<'static>,
+    link_irq: FROM_CPU_INTR1<'static>,
+    cfg: NodeConfig,
+    liveness: &'static Liveness,
+) -> AppEvents {
+    start_links(armed, p, link_irq, cfg, liveness, Radio::default())
+}
+
+/// [`start`] with the wifi-tcp uplink besides the UART and USB ones: the
+/// station starts first, on the app's thread-mode executor
+/// (`wifi.station`); the TCP/IP stack then runs on the link executor. If
+/// the Wi-Fi driver does not start, the node serves its other links.
+#[cfg(feature = "wifi-tcp")]
+pub fn start_wifi_tcp(
+    armed: WatchdogArmed,
+    p: NodePeripherals<'static>,
+    link_irq: FROM_CPU_INTR1<'static>,
+    cfg: NodeConfig,
+    liveness: &'static Liveness,
+    wifi: WifiPeripherals,
+) -> AppEvents {
+    let radio = crate::wifi::node_wifi::start(wifi);
+    start_links(armed, p, link_irq, cfg, liveness, radio)
+}
+
+#[cfg(feature = "wifi-tcp")]
+pub use crate::wifi::node_wifi::WifiPeripherals;
+
+/// The radio the link task builds the wifi-tcp link on, if any.
+#[cfg(feature = "wifi-tcp")]
+type Radio = Option<crate::wifi::node_wifi::Radio>;
+#[cfg(not(feature = "wifi-tcp"))]
+type Radio = NoRadio;
+/// No radio: a build without the wifi-tcp uplink.
+#[cfg(not(feature = "wifi-tcp"))]
+#[derive(Default)]
+struct NoRadio;
+
+fn start_links(
     _armed: WatchdogArmed,
     mut p: NodePeripherals<'static>,
     link_irq: FROM_CPU_INTR1<'static>,
     cfg: NodeConfig,
     liveness: &'static Liveness,
+    radio: Radio,
 ) -> AppEvents {
     static EXECUTOR: StaticCell<InterruptExecutor<1>> = StaticCell::new();
     static EVENTS: StaticCell<Events> = StaticCell::new();
@@ -233,25 +273,69 @@ pub fn start(
     let spawner: SendSpawner = EXECUTOR
         .init(InterruptExecutor::new(link_irq))
         .start(LINK_PRIORITY);
-    spawner.spawn(bootstrap(p, start, liveness).expect("link bootstrap spawned once"));
+    spawner.spawn(bootstrap(p, start, liveness, radio).expect("link bootstrap spawned once"));
     events
 }
 
 /// Hands the link task its peripherals on the link executor itself: the
 /// link task holds non-`Send` state, so it is spawned from there.
 #[embassy_executor::task]
-async fn bootstrap(p: NodePeripherals<'static>, start: Start, liveness: &'static Liveness) {
+async fn bootstrap(
+    p: NodePeripherals<'static>,
+    start: Start,
+    liveness: &'static Liveness,
+    radio: Radio,
+) {
     // SAFETY: awaited inside an embassy task, so the context comes from the
     // embassy executor (the documented way to spawn on an InterruptExecutor).
     let spawner = unsafe { Spawner::for_current_executor() }.await;
-    spawner.spawn(link_task(p, start, liveness).expect("link task spawned once"));
+    let tcp = tcp_link(radio, &spawner);
+    spawner.spawn(link_task(p, start, liveness, tcp).expect("link task spawned once"));
     #[cfg(feature = "usb-reattach")]
     spawner.spawn(crate::usb_reattach::run().expect("re-attach spawned once"));
 }
 
+/// The wifi-tcp link on its TCP/IP stack, which runs on `spawner` (the link
+/// executor): `None` without a radio.
+#[cfg(feature = "wifi-tcp")]
+fn tcp_link(radio: Radio, spawner: &Spawner) -> Tcp {
+    crate::wifi::node_wifi::link(radio?, spawner)
+}
+#[cfg(not(feature = "wifi-tcp"))]
+fn tcp_link(_: Radio, _: &Spawner) -> Tcp {
+    NoTcp
+}
+
+/// The wifi-tcp uplink, if the build and the radio have one.
+#[cfg(feature = "wifi-tcp")]
+type Tcp = Option<crate::wifi::node_wifi::WifiTcp>;
+#[cfg(not(feature = "wifi-tcp"))]
+type Tcp = NoTcp;
+/// No wifi-tcp uplink: a build without the feature.
+#[cfg(not(feature = "wifi-tcp"))]
+struct NoTcp;
+
+/// The next frame on the wifi-tcp uplink; never, without one.
+#[cfg(feature = "wifi-tcp")]
+async fn tcp_frame(tcp: &mut Tcp) -> Result<&[u8], links::LinkError> {
+    match tcp {
+        Some(l) => l.read_frame().await,
+        None => core::future::pending().await,
+    }
+}
+#[cfg(not(feature = "wifi-tcp"))]
+async fn tcp_frame(_: &mut Tcp) -> Result<&[u8], links::LinkError> {
+    core::future::pending().await
+}
+
 #[embassy_executor::task]
-async fn link_task(p: NodePeripherals<'static>, start: Start, liveness: &'static Liveness) {
-    if let Some(link) = Link::new(p, start, liveness) {
+async fn link_task(
+    p: NodePeripherals<'static>,
+    start: Start,
+    liveness: &'static Liveness,
+    tcp: Tcp,
+) {
+    if let Some(link) = Link::new(p, start, liveness, tcp) {
         link.run().await;
     }
     // No link: the RTC WDT, already running, resets the chip.
@@ -338,10 +422,15 @@ impl rom::Steps for RomBoard {
 enum Via {
     Uart,
     Usb,
+    #[cfg(feature = "wifi-tcp")]
+    Tcp,
 }
 
 /// The links the node is served over: the variants of [`Via`].
+#[cfg(not(feature = "wifi-tcp"))]
 const LINKS: usize = 2;
+#[cfg(feature = "wifi-tcp")]
+const LINKS: usize = 3;
 
 impl Via {
     /// The link kind's code in events.
@@ -349,11 +438,13 @@ impl Via {
         match self {
             Via::Uart => Kind::Uart.code(),
             Via::Usb => Kind::UsbCdc.code(),
+            #[cfg(feature = "wifi-tcp")]
+            Via::Tcp => Kind::WifiTcp.code(),
         }
     }
 }
 
-/// The link task: both uplinks (common [`DagonLink`]s), the agent and
+/// The link task: the uplinks (common [`DagonLink`]s), the agent and
 /// the trial watchdog.
 struct Link {
     agent: Node,
@@ -369,6 +460,7 @@ struct Link {
     session: dagon_conform::node::Session,
     uart: links::Uart,
     usb: links::UsbCdc,
+    tcp: Tcp,
     board: RomEntry<RomBoard>,
     lease: Lease,
 }
@@ -381,7 +473,12 @@ fn trying(store: &mut Store) -> bool {
 }
 
 impl Link {
-    fn new(p: NodePeripherals<'static>, start: Start, liveness: &'static Liveness) -> Option<Self> {
+    fn new(
+        p: NodePeripherals<'static>,
+        start: Start,
+        liveness: &'static Liveness,
+        tcp: Tcp,
+    ) -> Option<Self> {
         static STORAGE: StaticCell<RefCell<FlashStorage<'static>>> = StaticCell::new();
         static WDT: StaticCell<RefCell<Wdt>> = StaticCell::new();
         // Armed by `arm_watchdog`; not restarted here (a start feeds it).
@@ -455,6 +552,7 @@ impl Link {
             session: dagon_conform::node::Session::new(),
             uart,
             usb,
+            tcp,
             board,
             lease,
         })
@@ -464,17 +562,20 @@ impl Link {
         let mut req = [0u8; MAX_UART_FRAME];
         loop {
             self.wdt.borrow_mut().feed();
-            let ev = select3(
+            let ev = select4(
                 self.uart.read_frame(),
                 self.usb.read_frame(),
+                tcp_frame(&mut self.tcp),
                 Timer::after(FEED_PERIOD),
             )
             .await;
             // The transfer's idle deadline runs on its own link only.
             self.agent.tick(Instant::now().as_micros());
             let (n, via) = match ev {
-                Either3::First(Ok(f)) => (copy(&mut req, f), Via::Uart),
-                Either3::Second(Ok(f)) => (copy(&mut req, f), Via::Usb),
+                Either4::First(Ok(f)) => (copy(&mut req, f), Via::Uart),
+                Either4::Second(Ok(f)) => (copy(&mut req, f), Via::Usb),
+                #[cfg(feature = "wifi-tcp")]
+                Either4::Third(Ok(f)) => (copy(&mut req, f), Via::Tcp),
                 _ => continue,
             };
             if self.serve(&req[..n], via).await >= INTER_BYTE_TIMEOUT_MS {
@@ -483,6 +584,10 @@ impl Link {
                 // that section.
                 self.uart.drop_partial();
                 self.usb.drop_partial();
+                #[cfg(feature = "wifi-tcp")]
+                if let Some(t) = &mut self.tcp {
+                    t.drop_partial();
+                }
             }
         }
     }
@@ -510,6 +615,11 @@ impl Link {
             let sent = match via {
                 Via::Uart => self.uart.write_frame(&out[..n]).await,
                 Via::Usb => self.usb.write_frame(&out[..n]).await,
+                #[cfg(feature = "wifi-tcp")]
+                Via::Tcp => match &mut self.tcp {
+                    Some(t) => t.write_frame(&out[..n]).await,
+                    None => Err(links::LinkError::Closed),
+                },
             }
             .is_ok();
             if !sent {

@@ -399,18 +399,25 @@ fn v18_v20_name_the_rom_loader_from_its_definition() {
 
 #[test]
 fn v25_coordinator_mcu_needs_a_coordinator_section() {
-    let esp_hub = mutate(
-        "    mcu: rp2040\n    board: waveshare-rp2040-touch-lcd-1.28\n    role: coordinator\n    port: self-boot\n    flash_map: rp2040-4m",
-        "    mcu: esp32s3\n    role: coordinator\n    port: vendor-stage2",
-    );
-    let r = check_str(&esp_hub);
+    let hub = |mcu_port: &str| {
+        mutate(
+            "    mcu: rp2040\n    board: waveshare-rp2040-touch-lcd-1.28\n    role: coordinator\n    port: self-boot\n    flash_map: rp2040-4m",
+            mcu_port,
+        )
+    };
+    let f401_hub = hub("    mcu: stm32f401re\n    role: coordinator\n    port: self-boot");
+    let r = check_str(&f401_hub);
     let v25: Vec<_> = r.errors().filter(|i| i.rule == "V-25").collect();
     assert_eq!(v25.len(), 1, "{:?}", r.issues);
     assert_eq!(v25[0].path, "nodes[0].mcu");
     assert_eq!(
         v25[0].message,
-        "esp32s3 cannot be the coordinator: its MCU definition has no [coordinator] section"
+        "stm32f401re cannot be the coordinator: its MCU definition has no [coordinator] section"
     );
+    // The ESP32-S3 defines an empty [coordinator] (its wifi-tcp uplink):
+    // not V-25, though it relays to none of the sample's nodes.
+    let esp_hub = hub("    mcu: esp32s3\n    role: coordinator\n    port: vendor-stage2");
+    assert!(!error_rules(&esp_hub).contains("V-25"));
     // A second coordinator (here the F401) is V-23's shape, and its MCU is
     // checked as the first one's is: the F401 defines no [coordinator].
     let two_hubs = DEMO.replacen("role: node", "role: coordinator", 1);

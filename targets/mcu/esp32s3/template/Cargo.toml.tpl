@@ -12,6 +12,13 @@ name = "{{node}}"
 path = "src/main.rs"
 test = false
 
+[features]
+# The wifi-tcp uplink: dagon gen lists it here when the 構成 gives this node
+# a wifi-tcp uplink. The build then needs DAGON_WIFI_SSID (and
+# DAGON_WIFI_PASSWORD for a WPA2 network; DAGON_TCP_PORT, default 4280).
+default = [{{features}}]
+wifi-tcp = ["dagon-mcu-esp32s3/wifi-tcp"]
+
 [dependencies]
 # DAGON board support (the package lines are rewritten by dagon gen).
 {{dep:dagon-mcu-esp32s3}}

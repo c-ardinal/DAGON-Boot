@@ -8,6 +8,12 @@ use esp_hal::{
     time::Instant,
 };
 
+/// Milliseconds since boot, wrapping (the frame cutter's time base, and
+/// that of the liveness deadlines).
+pub fn now_ms() -> u32 {
+    (EspClock.now_us() / 1000) as u32
+}
+
 pub struct EspClock;
 
 impl Clock for EspClock {

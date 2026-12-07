@@ -31,6 +31,29 @@ dagon status --port tcp://hub.local:4280
 
 The frames are the same as on USB CDC. dagon checks the kind of `--port` against the uplink in the 構成 and, if they differ, stops without sending anything. dagon has no link for an uplink of `ble` or `can`.
 
+## A coordinator on Wi-Fi (ESP32-S3)
+
+The ESP32-S3 may be the coordinator with a `wifi-tcp` uplink. It has no downlinks. A 構成 with it:
+
+```yaml
+nodes:
+  - id: watch
+    mcu: esp32s3
+    board: m5stopwatch
+    role: coordinator
+    port: vendor-stage2
+    flash_map: esp32s3-16m
+    uplink: { kind: wifi-tcp, host: pc-cli }
+```
+
+`dagon gen` lists `wifi-tcp` in the `default` features of the node's crate. The node joins a Wi-Fi network as a station (DHCP) and listens on one TCP port. The network and the port are environment variables of the build, which the image carries:
+
+- `DAGON_WIFI_SSID`: the network to join (required).
+- `DAGON_WIFI_PASSWORD`: its WPA2 password; unset or empty for an open network.
+- `DAGON_TCP_PORT`: the port to listen on (default 4280).
+
+One connection is open at a time: a new connection replaces the open one. A connection silent for 20 s is dropped. After the node restarts, dagon on the PC connects again.
+
 ## In DAGON Console
 
 In 準備 (define), the inspector offers each kind for a link and, on the coordinator, the kinds its MCU definition offers up for its uplink.

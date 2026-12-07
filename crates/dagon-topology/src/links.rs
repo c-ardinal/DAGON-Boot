@@ -57,6 +57,8 @@ mod tests {
         assert!(available("rp2040", Dir::Down).contains(&LinkKind::I2c));
         assert!(available("stm32f401re", Dir::Up).contains(&LinkKind::I2c));
         assert!(available("esp32s3", Dir::Up).contains(&LinkKind::Uart));
+        // The one radio link so far: the ESP32-S3's wifi-tcp uplink.
+        assert!(available("esp32s3", Dir::Up).contains(&LinkKind::WifiTcp));
         for m in ["rp2040", "stm32f401re", "esp32s3"] {
             for d in [Dir::Up, Dir::Down] {
                 for k in [
@@ -65,6 +67,9 @@ mod tests {
                     LinkKind::Ethernet,
                     LinkKind::Can,
                 ] {
+                    if (m, d, k) == ("esp32s3", Dir::Up, LinkKind::WifiTcp) {
+                        continue;
+                    }
                     assert!(!available(m, d).contains(&k), "{m} {d:?} {k:?}");
                 }
             }

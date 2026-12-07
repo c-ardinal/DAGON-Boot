@@ -69,13 +69,34 @@ kinds this package offers (`links::LINK_KINDS`):
 | `uart` | Yes | No |
 | `i2c` | NotYet | No |
 | `ble` | NotYet | No |
-| `wifi-tcp` | NotYet | No |
+| `wifi-tcp` | Yes | No |
 | `ethernet` | NotYet | No |
 | `can` | NotYet | No |
 
 - Up `uart`: UART0, 8N1 at the board's link bit rate (`links::Uart`), and up `usb-cdc`: the
   chip's USB Serial/JTAG (`links::UsbCdc`, `Reconnect::Reenumerates`);
   the node serves both at once.
+- Up `wifi-tcp` (`wifi::node_wifi::WifiTcp`, `Reconnect::Reenumerates`), in a build
+  with the `wifi-tcp` feature, which `dagon gen` turns on for a coordinator whose
+  uplink is wifi-tcp. The node joins a Wi-Fi network as a station (DHCP) and listens
+  on one TCP port; the PC connects with `--port tcp://HOST:PORT`. The bytes on the
+  connection are the frames of the other links, with no delimiter of their own.
+  - Settings, read when the image is built (the image carries them, as it carries
+    its tag): `DAGON_WIFI_SSID` (required), `DAGON_WIFI_PASSWORD` (WPA2; unset or
+    empty for an open network), `DAGON_TCP_PORT` (default 4280).
+  - One connection at a time: a new connection replaces the open one (a PC whose
+    dagon stopped without closing it leaves one open), and a connection with nothing
+    received or acknowledged for 20 s is dropped (keep-alive every 5 s).
+  - The station joins again 2 s after the network drops it. The Wi-Fi driver runs
+    on the app's thread-mode executor (`node::start_wifi_tcp` takes its spawner):
+    the driver's calls block on the radio's own task, which an interrupt executor
+    must not. The TCP/IP stack (embassy-net) and its two sockets run on the link
+    executor with the link task.
+  - The driver allocates from a heap of 72 KiB (esp-alloc), and the image grows by
+    about 400 KB; the package's `.cargo/config.toml` builds `alloc` for it.
+  - Not yet checked on hardware: joining and re-joining, the reconnect time after a
+    restart (DHCP included), a power cut while the network is down, the throughput,
+    and how flash erases (interrupts masked) affect the connection.
 
 ### Generator contract
 

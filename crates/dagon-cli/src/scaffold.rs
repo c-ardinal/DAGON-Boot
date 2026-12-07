@@ -529,7 +529,21 @@ fn render(
         .replace("{{node}}", &n.id)
         .replace("{{tag}}", &tag)
         .replace("{{uplink}}", &hops.0)
-        .replace("{{downlinks}}", &hops.1))
+        .replace("{{downlinks}}", &hops.1)
+        .replace("{{features}}", &features(n)))
+}
+
+/// `{{features}}` of node `n`: the node crate's default features, as the
+/// items of a TOML array. `"wifi-tcp"` for a coordinator whose uplink is
+/// wifi-tcp (its MCU package runs that link only in a build with the
+/// feature); empty otherwise.
+pub fn features(n: &Node) -> String {
+    let wifi = n.role == Role::Coordinator && Topology::uplink(n).kind == LinkKind::WifiTcp;
+    if wifi {
+        "\"wifi-tcp\"".into()
+    } else {
+        String::new()
+    }
 }
 
 /// Whether a dependency is a DAGON board or MCU package, by its effective

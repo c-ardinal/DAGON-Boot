@@ -31,6 +31,29 @@ dagon status --port tcp://hub.local:4280
 
 フレームの形式はUSB CDCと同一です。dagonは`--port`の種類を構成の上りのリンクと照合し、不一致の場合は何も送信せずに終了します。上りのリンクが`ble`か`can`の場合は、dagonに該当する接続手段がありません。
 
+## Wi-Fiで接続するコーディネータ（ESP32-S3）
+
+ESP32-S3は、上りのリンク`wifi-tcp`のコーディネータに指定可能です。下りのリンクはありません。構成の例:
+
+```yaml
+nodes:
+  - id: watch
+    mcu: esp32s3
+    board: m5stopwatch
+    role: coordinator
+    port: vendor-stage2
+    flash_map: esp32s3-16m
+    uplink: { kind: wifi-tcp, host: pc-cli }
+```
+
+`dagon gen`は、このノードのパッケージの`default`機能に`wifi-tcp`を記載します。ノードはWi-Fiのステーションとしてネットワークに接続し（DHCP）、1個のTCPポートで待受します。接続先とポートはビルド時の環境変数で指定し、イメージに格納します:
+
+- `DAGON_WIFI_SSID`: 接続するネットワーク（必須）。
+- `DAGON_WIFI_PASSWORD`: WPA2のパスワード。オープンなネットワークでは未設定にします。
+- `DAGON_TCP_PORT`: 待受ポート（既定値4280）。
+
+同時に有効な接続は1個です。新規の接続は既存の接続を置換します。20秒間の無通信で接続を切断します。ノードの再起動後は、PCのdagonが再接続します。
+
 ## DAGON Consoleでの選択
 
 「準備」のインスペクタで、リンクごとの種類と、コーディネータの上りのリンク（そのマイコンの定義が上りに対応する種類）を選択可能です。

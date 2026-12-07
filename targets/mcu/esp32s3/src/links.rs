@@ -164,7 +164,7 @@ mod node_links {
     use esp_hal::Async;
 
     use super::{Kind, Reconnect, Stream, StreamLink};
-    use crate::node::now_ms;
+    use crate::sys::now_ms;
 
     /// Give up on a reply after this long (USB: host stopped reading; the
     /// largest UART frame takes about 90 ms).

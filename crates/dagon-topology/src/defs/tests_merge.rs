@@ -500,7 +500,7 @@ fn removal_and_unset_refuse_what_the_definition_does_not_have() {
     );
     refused(
         "remove-absent-table",
-        "[mcu_override.esp32s3.coordinator]\ndagon-remove = true\n",
+        "[mcu_override.stm32f401re.coordinator]\ndagon-remove = true\n",
         "coordinator",
     );
     // An optional table goes with dagon-remove.

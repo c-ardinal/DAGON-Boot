@@ -19,6 +19,8 @@ board = "m5stopwatch"
 # ENTER_ROM method 2 through the M5PM1 power manager. Off until its I2C
 # address and Download command byte are confirmed.
 pmic-download = []
+# The wifi-tcp uplink (`start_wifi_tcp`): the MCU package's `wifi-tcp`.
+wifi-tcp = ["dagon-mcu-esp32s3/wifi-tcp"]
 
 # DAGON's factory firmware for this board: the recovery agent alone, for the
 # factory partition (HELLO mode agent).

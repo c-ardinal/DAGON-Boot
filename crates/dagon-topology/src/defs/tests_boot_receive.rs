@@ -24,7 +24,7 @@ fn parsed(table: &str) -> Result<McuDef, String> {
 }
 
 /// The built-in MCUs: the boot core (or the vendor-stage2 MCU's recovery
-/// agent) is a writer of the app, and receives on every link kind its
+/// agent) is a writer of the app, and receives on every link kind its own
 /// firmware has, USB outside the window, with the design's 50 ms.
 #[test]
 fn the_built_in_definitions_give_the_listen_window_per_link_kind() {
@@ -46,13 +46,13 @@ fn the_built_in_definitions_give_the_listen_window_per_link_kind() {
         expected.sort();
         let have: Vec<_> = r.kinds.iter().map(|(k, on)| (*k, *on)).collect();
         assert_eq!(have, expected, "{}", m.id);
-        let mut all: Vec<LinkKind> = m.links.up.iter().chain(&m.links.down).copied().collect();
-        all.sort();
-        all.dedup();
+        // The app's kinds the boot stage does not run (the ESP32-S3's
+        // wifi-tcp, which only an app built with it has) are left out.
+        let all: Vec<LinkKind> = m.links.up.iter().chain(&m.links.down).copied().collect();
         let listed: Vec<LinkKind> = r.kinds.keys().copied().collect();
-        assert_eq!(
-            listed, all,
-            "{}: every link kind it has, none above another",
+        assert!(
+            listed.iter().all(|k| all.contains(k)),
+            "{}: only link kinds it has",
             m.id
         );
         let receiver = m.writers[&ImageKind::App]

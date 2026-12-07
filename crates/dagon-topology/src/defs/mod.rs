@@ -330,10 +330,16 @@ pub enum Writer {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Coordinator {
+    /// 0 (left out) for an MCU without a PIO: it then runs no pio-uart link.
+    #[serde(default)]
     pub pio_state_machines: u8,
     /// State machines one pio-uart link takes.
+    #[serde(default)]
     pub pio_uart_state_machines: u8,
+    /// Empty (left out) for an MCU that runs no hw-uart0 link.
+    #[serde(default)]
     pub uart0_tx: Vec<u8>,
+    #[serde(default)]
     pub uart0_rx: Vec<u8>,
 }
 
@@ -615,7 +621,8 @@ pub struct McuDef {
     pub parts: Vec<Part>,
     /// Only for an MCU that can be the coordinator: `pio_state_machines`, `pio_uart_state_machines`
     /// (per link), `uart0_tx`, `uart0_rx`. A topology may make the MCU its coordinator only when
-    /// `[coordinator]` is defined (V-25).
+    /// `[coordinator]` is defined (V-25). Every key may be left out: an MCU without a PIO, or one
+    /// that runs no hw-uart0 link, defines an empty `[coordinator]`.
     pub coordinator: Option<Coordinator>,
     /// How the UART the MCU package runs DAGON's UART links on makes a bit rate, as its HAL
     /// computes it: its clock divided by `clocks_per_bit` times a divider with `frac_bits`

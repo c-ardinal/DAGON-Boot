@@ -1,16 +1,19 @@
 // The node connected to the PC as a device: the Operate session over it, the port the page
-// opened (Web Serial, or a development stand-in), and the devices the browser reports
-// arriving and leaving.
+// opened (Web Serial, Web Bluetooth for a coordinator whose uplink is ble, or a development
+// stand-in), and the devices the browser reports arriving and leaving.
 import type { DevHub } from '../../serial/devHub.ts';
 import { MockTransport } from '../../serial/mock.ts';
 import { WebSerialTransport, type Transport } from '../../serial/transport.ts';
 import { trialMs } from '../../wasm/dagon.ts';
-import { webSerial } from '../connect.ts';
+import { webBluetooth, webSerial } from '../connect.ts';
 import type { Cli } from '../define/cli.svelte.ts';
 import { Operate } from '../operate.svelte.ts';
 
 export interface HubPortDeps {
   serial: Serial | undefined;
+  bluetooth?: Bluetooth | undefined;
+  /** Whether the 構成's coordinator is reached over ble (Web Bluetooth instead of Web Serial). */
+  bleHub?: () => boolean;
   /** The development stand-in or the demo's simulator; null on a served page. */
   stand: DevHub | null;
   cli: Cli;
@@ -31,11 +34,22 @@ export class HubPort {
     const { stand, cli } = deps;
     const dev = stand !== null;
     const ports = webSerial(deps.serial);
+    const ble = webBluetooth(deps.bluetooth);
+    /** The browser's chooser of the coordinator's kind of link. */
+    const choose = async (): Promise<Transport> => {
+      if (!deps.bleHub?.()) return ports.chooseAndOpen();
+      const t = await ble.chooseAndOpen();
+      // The connection dropped by itself: the node went away (or rebooted, which Operate tells apart).
+      t.onLost = () => {
+        if (this.opened === t) this.op.lose();
+      };
+      return t;
+    };
     this.op = new Operate({
       open: async () => {
         const t = stand?.transport ?? null;
         if (t) await t.open();
-        this.opened = t ?? (await ports.chooseAndOpen());
+        this.opened = t ?? (await choose());
         return this.opened;
       },
       // The stand-in PC-connected node comes back by itself; a real one is chosen again in the browser.
@@ -47,7 +61,7 @@ export class HubPort {
           return opened;
         }
         // `opened` follows only once Operate took it as this PC-connected node (reconnectChosen).
-        return ports.chooseAndOpen();
+        return choose();
       },
       timer: true,
       // The simulator's clock runs at the demo's speed; a real PC-connected node keeps the default.

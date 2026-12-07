@@ -10,5 +10,6 @@ target = "xtensa-esp32s3-none-elf"
 rustflags = ["-C", "llvm-args=--mtext-section-literals"]
 
 [unstable]
-# alloc: the Wi-Fi driver of the wifi-tcp uplink allocates (esp-radio).
+# alloc: the radio drivers of the wifi-tcp and ble uplinks allocate
+# (esp-radio).
 build-std = ["core", "alloc"]

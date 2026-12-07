@@ -22,7 +22,9 @@
 //! - REBOOT: the reset follows the reply after the delay `allow_reboot_now`
 //!   asked for, the link task idle and feeding meanwhile.
 //! - With the `wifi-tcp` feature ([`start_wifi_tcp`]) a third uplink, one
-//!   TCP connection over Wi-Fi (`crate::wifi`), is served the same way.
+//!   TCP connection over Wi-Fi (`crate::wifi`), is served the same way; with
+//!   the `ble` feature ([`start_ble`]) the third is a GATT service
+//!   (`crate::ble`). One radio uplink per build.
 //! - UART and USB receivers drop a partial frame after 20 ms without a byte
 //!   (inclusive). Bytes of one read share its completion time; after a
 //!   synchronous section of 20 ms or more any partial frame is dropped, since
@@ -230,13 +232,36 @@ pub fn start_wifi_tcp(
 #[cfg(feature = "wifi-tcp")]
 pub use crate::wifi::node_wifi::WifiPeripherals;
 
-/// The radio the link task builds the wifi-tcp link on, if any.
+/// [`start`] with the ble uplink besides the UART and USB ones: the
+/// controller and the GATT server run on the app's thread-mode executor
+/// (`ble.station`), the link on the link executor. If the controller does
+/// not start, the node serves its other links.
+#[cfg(feature = "ble")]
+pub fn start_ble(
+    armed: WatchdogArmed,
+    p: NodePeripherals<'static>,
+    link_irq: FROM_CPU_INTR1<'static>,
+    cfg: NodeConfig,
+    liveness: &'static Liveness,
+    ble: BlePeripherals,
+) -> AppEvents {
+    let radio = crate::ble::start(ble);
+    start_links(armed, p, link_irq, cfg, liveness, radio)
+}
+
+#[cfg(feature = "ble")]
+pub use crate::ble::BlePeripherals;
+
+/// What the link task builds the radio uplink from, if any: the Wi-Fi
+/// station's interface, or the ble link itself.
 #[cfg(feature = "wifi-tcp")]
 type Radio = Option<crate::wifi::node_wifi::Radio>;
-#[cfg(not(feature = "wifi-tcp"))]
+#[cfg(feature = "ble")]
+type Radio = Option<crate::ble::Ble>;
+#[cfg(not(feature = "radio"))]
 type Radio = NoRadio;
-/// No radio: a build without the wifi-tcp uplink.
-#[cfg(not(feature = "wifi-tcp"))]
+/// No radio: a build without a radio uplink.
+#[cfg(not(feature = "radio"))]
 #[derive(Default)]
 struct NoRadio;
 
@@ -289,53 +314,65 @@ async fn bootstrap(
     // SAFETY: awaited inside an embassy task, so the context comes from the
     // embassy executor (the documented way to spawn on an InterruptExecutor).
     let spawner = unsafe { Spawner::for_current_executor() }.await;
-    let tcp = tcp_link(radio, &spawner);
-    spawner.spawn(link_task(p, start, liveness, tcp).expect("link task spawned once"));
+    let air = air_link(radio, &spawner);
+    spawner.spawn(link_task(p, start, liveness, air).expect("link task spawned once"));
     #[cfg(feature = "usb-reattach")]
     spawner.spawn(crate::usb_reattach::run().expect("re-attach spawned once"));
 }
 
-/// The wifi-tcp link on its TCP/IP stack, which runs on `spawner` (the link
-/// executor): `None` without a radio.
+/// The radio uplink: the wifi-tcp link on its TCP/IP stack, which runs on
+/// `spawner` (the link executor), or the ble link; `None` without a radio.
 #[cfg(feature = "wifi-tcp")]
-fn tcp_link(radio: Radio, spawner: &Spawner) -> Tcp {
+fn air_link(radio: Radio, spawner: &Spawner) -> Air {
     crate::wifi::node_wifi::link(radio?, spawner)
 }
-#[cfg(not(feature = "wifi-tcp"))]
-fn tcp_link(_: Radio, _: &Spawner) -> Tcp {
-    NoTcp
+#[cfg(feature = "ble")]
+fn air_link(radio: Radio, _: &Spawner) -> Air {
+    radio
+}
+#[cfg(not(feature = "radio"))]
+fn air_link(_: Radio, _: &Spawner) -> Air {
+    NoAir
 }
 
-/// The wifi-tcp uplink, if the build and the radio have one.
+/// The radio uplink, if the build and the radio have one.
 #[cfg(feature = "wifi-tcp")]
-type Tcp = Option<crate::wifi::node_wifi::WifiTcp>;
-#[cfg(not(feature = "wifi-tcp"))]
-type Tcp = NoTcp;
-/// No wifi-tcp uplink: a build without the feature.
-#[cfg(not(feature = "wifi-tcp"))]
-struct NoTcp;
+type Air = Option<crate::wifi::node_wifi::WifiTcp>;
+#[cfg(feature = "ble")]
+type Air = Option<crate::ble::Ble>;
+#[cfg(not(feature = "radio"))]
+type Air = NoAir;
+/// No radio uplink: a build without one.
+#[cfg(not(feature = "radio"))]
+struct NoAir;
 
-/// The next frame on the wifi-tcp uplink; never, without one.
-#[cfg(feature = "wifi-tcp")]
-async fn tcp_frame(tcp: &mut Tcp) -> Result<&[u8], links::LinkError> {
-    match tcp {
+/// The next frame on the radio uplink; never, without one.
+#[cfg(feature = "radio")]
+async fn air_frame(air: &mut Air) -> Result<&[u8], links::LinkError> {
+    match air {
         Some(l) => l.read_frame().await,
         None => core::future::pending().await,
     }
 }
-#[cfg(not(feature = "wifi-tcp"))]
-async fn tcp_frame(_: &mut Tcp) -> Result<&[u8], links::LinkError> {
+#[cfg(not(feature = "radio"))]
+async fn air_frame(_: &mut Air) -> Result<&[u8], links::LinkError> {
     core::future::pending().await
 }
+
+/// The radio uplink's kind.
+#[cfg(feature = "wifi-tcp")]
+const AIR_KIND: Kind = Kind::WifiTcp;
+#[cfg(feature = "ble")]
+const AIR_KIND: Kind = Kind::Ble;
 
 #[embassy_executor::task]
 async fn link_task(
     p: NodePeripherals<'static>,
     start: Start,
     liveness: &'static Liveness,
-    tcp: Tcp,
+    air: Air,
 ) {
-    if let Some(link) = Link::new(p, start, liveness, tcp) {
+    if let Some(link) = Link::new(p, start, liveness, air) {
         link.run().await;
     }
     // No link: the RTC WDT, already running, resets the chip.
@@ -422,14 +459,14 @@ impl rom::Steps for RomBoard {
 enum Via {
     Uart,
     Usb,
-    #[cfg(feature = "wifi-tcp")]
-    Tcp,
+    #[cfg(feature = "radio")]
+    Air,
 }
 
 /// The links the node is served over: the variants of [`Via`].
-#[cfg(not(feature = "wifi-tcp"))]
+#[cfg(not(feature = "radio"))]
 const LINKS: usize = 2;
-#[cfg(feature = "wifi-tcp")]
+#[cfg(feature = "radio")]
 const LINKS: usize = 3;
 
 impl Via {
@@ -438,8 +475,8 @@ impl Via {
         match self {
             Via::Uart => Kind::Uart.code(),
             Via::Usb => Kind::UsbCdc.code(),
-            #[cfg(feature = "wifi-tcp")]
-            Via::Tcp => Kind::WifiTcp.code(),
+            #[cfg(feature = "radio")]
+            Via::Air => AIR_KIND.code(),
         }
     }
 }
@@ -460,7 +497,7 @@ struct Link {
     session: dagon_conform::node::Session,
     uart: links::Uart,
     usb: links::UsbCdc,
-    tcp: Tcp,
+    air: Air,
     board: RomEntry<RomBoard>,
     lease: Lease,
 }
@@ -477,7 +514,7 @@ impl Link {
         p: NodePeripherals<'static>,
         start: Start,
         liveness: &'static Liveness,
-        tcp: Tcp,
+        air: Air,
     ) -> Option<Self> {
         static STORAGE: StaticCell<RefCell<FlashStorage<'static>>> = StaticCell::new();
         static WDT: StaticCell<RefCell<Wdt>> = StaticCell::new();
@@ -552,7 +589,7 @@ impl Link {
             session: dagon_conform::node::Session::new(),
             uart,
             usb,
-            tcp,
+            air,
             board,
             lease,
         })
@@ -565,7 +602,7 @@ impl Link {
             let ev = select4(
                 self.uart.read_frame(),
                 self.usb.read_frame(),
-                tcp_frame(&mut self.tcp),
+                air_frame(&mut self.air),
                 Timer::after(FEED_PERIOD),
             )
             .await;
@@ -574,8 +611,8 @@ impl Link {
             let (n, via) = match ev {
                 Either4::First(Ok(f)) => (copy(&mut req, f), Via::Uart),
                 Either4::Second(Ok(f)) => (copy(&mut req, f), Via::Usb),
-                #[cfg(feature = "wifi-tcp")]
-                Either4::Third(Ok(f)) => (copy(&mut req, f), Via::Tcp),
+                #[cfg(feature = "radio")]
+                Either4::Third(Ok(f)) => (copy(&mut req, f), Via::Air),
                 _ => continue,
             };
             if self.serve(&req[..n], via).await >= INTER_BYTE_TIMEOUT_MS {
@@ -584,8 +621,8 @@ impl Link {
                 // that section.
                 self.uart.drop_partial();
                 self.usb.drop_partial();
-                #[cfg(feature = "wifi-tcp")]
-                if let Some(t) = &mut self.tcp {
+                #[cfg(feature = "radio")]
+                if let Some(t) = &mut self.air {
                     t.drop_partial();
                 }
             }
@@ -615,8 +652,8 @@ impl Link {
             let sent = match via {
                 Via::Uart => self.uart.write_frame(&out[..n]).await,
                 Via::Usb => self.usb.write_frame(&out[..n]).await,
-                #[cfg(feature = "wifi-tcp")]
-                Via::Tcp => match &mut self.tcp {
+                #[cfg(feature = "radio")]
+                Via::Air => match &mut self.air {
                     Some(t) => t.write_frame(&out[..n]).await,
                     None => Err(links::LinkError::Closed),
                 },

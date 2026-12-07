@@ -56,7 +56,7 @@ Parts the design no longer has that the code still declares:
 Links:
 
 <!-- generated from the MCU definitions' [links]: python site/scripts/gen.py -->
-- Firmware exists only for the link kinds `usb-cdc`, `uart`, `i2c` and `wifi-tcp`. `ble`, `ethernet` and `can` have none.
+- Firmware exists only for the link kinds `usb-cdc`, `uart`, `i2c`, `ble` and `wifi-tcp`. `ethernet` and `can` have none.
 <!-- end of generated table -->
 
 Identity and VERSION:

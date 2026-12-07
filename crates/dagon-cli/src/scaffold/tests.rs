@@ -2182,7 +2182,7 @@ update:
 const FW_OFFERS: [(&str, &[&str], &[&str]); 3] = [
     ("rp2040", &["usb-cdc", "uart", "i2c"], &["uart", "i2c"]),
     ("stm32f401re", &["i2c"], &[]),
-    ("esp32s3", &["usb-cdc", "uart", "wifi-tcp"], &[]),
+    ("esp32s3", &["usb-cdc", "uart", "ble", "wifi-tcp"], &[]),
 ];
 
 #[test]
@@ -2454,13 +2454,18 @@ fn a_non_default_topology_address_reaches_the_app_and_the_boot_core() {
     assert!(watch.contains(none), "{watch}");
 }
 
-/// `{{features}}`: the wifi-tcp feature for a coordinator whose uplink is
-/// wifi-tcp, nothing for any other node.
+/// `{{features}}`: the radio uplink's feature for a coordinator whose
+/// uplink is one (wifi-tcp, ble), nothing for any other node.
 #[test]
-fn a_wifi_tcp_coordinator_gets_the_wifi_tcp_feature() {
+fn a_radio_coordinator_gets_its_uplink_feature() {
     let yaml = "dagon: 2\nname: watch-wifi\nnodes:\n  - id: watch\n    mcu: esp32s3\n    board: m5stopwatch\n    role: coordinator\n    port: vendor-stage2\n    flash_map: esp32s3-16m\n    max_attempts: 1\n    tag: watch\n    uplink: { kind: wifi-tcp, host: pc-cli }\nlinks: []\nrecovery:\n  watch: [local]\nupdate:\n  order: [watch]\n";
     let t = dagon_topology::parse_str(yaml).unwrap();
     assert_eq!(features(t.node("watch").unwrap()), "\"wifi-tcp\"");
+    let ble = dagon_topology::parse_str(
+        &yaml.replace("kind: wifi-tcp, host: pc-cli", "kind: ble, host: browser"),
+    )
+    .unwrap();
+    assert_eq!(features(ble.node("watch").unwrap()), "\"ble\"");
     let usb = dagon_topology::parse_str(&yaml.replace("kind: wifi-tcp", "kind: usb-cdc")).unwrap();
     assert_eq!(features(usb.node("watch").unwrap()), "");
     let t = sample();

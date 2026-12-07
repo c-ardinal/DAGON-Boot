@@ -22,7 +22,11 @@
 //! topology node tag; overrides the board crate's default).
 #![cfg_attr(not(test), no_std)]
 
+#[cfg(all(feature = "wifi-tcp", feature = "ble"))]
+compile_error!("wifi-tcp and ble are exclusive: one radio uplink per build");
+
 pub mod app_image;
+pub mod ble;
 pub mod board;
 pub mod framer;
 pub mod layout;

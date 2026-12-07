@@ -240,6 +240,21 @@ pub fn start_wifi_tcp(
     node::start_wifi_tcp(armed, p, irq, cfg, liveness, wifi)
 }
 
+/// [`start`] with the ble uplink too (`node::start_ble`): the node
+/// advertises a GATT service the page connects to, beside the rear UART
+/// and USB-C.
+#[cfg(feature = "ble")]
+pub fn start_ble(
+    armed: WatchdogArmed,
+    pins: DagonPins,
+    cfg: NodeConfig,
+    liveness: &'static Liveness,
+    ble: node::BlePeripherals,
+) -> node::AppEvents {
+    let (p, irq) = node_peripherals(pins);
+    node::start_ble(armed, p, irq, cfg, liveness, ble)
+}
+
 /// Puts the internal bus into [`SYS_I2C`] and hands the rest to the node.
 fn node_peripherals(pins: DagonPins) -> (NodePeripherals<'static>, FROM_CPU_INTR1<'static>) {
     static BOARD: StaticCell<M5StopWatch> = StaticCell::new();

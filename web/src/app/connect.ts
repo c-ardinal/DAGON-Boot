@@ -1,4 +1,5 @@
 import { dagonReady } from '../wasm/dagon.ts';
+import { chooseBle, type WebBluetoothTransport } from '../serial/bluetooth.ts';
 import { WebSerialTransport } from '../serial/transport.ts';
 import type { ConnectFailure } from './machine.ts';
 
@@ -56,5 +57,24 @@ export function webSerial(serial: Serial | undefined) {
       return chooseAndOpen(serial);
     },
     on: (type: 'connect' | 'disconnect', f: (e: Event) => void) => serial?.addEventListener(type, f),
+  };
+}
+
+/**
+ * Web Bluetooth as the page uses it, for a coordinator whose uplink is ble: choosing the device
+ * and connecting. requestDevice with no choice → NotFoundError; blocked → SecurityError; a
+ * connection that fails → NetworkError.
+ */
+export function webBluetooth(bluetooth: Bluetooth | undefined) {
+  return {
+    chooseAndOpen: async (): Promise<WebBluetoothTransport> => {
+      if (!bluetooth) throw new ConnectError('not-found');
+      try {
+        return await chooseBle(bluetooth);
+      } catch (e) {
+        const chose = !(e instanceof DOMException && e.name === 'NotFoundError');
+        throw new ConnectError(failureOf(e, chose ? 'open' : 'choose'));
+      }
+    },
   };
 }

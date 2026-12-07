@@ -29,6 +29,10 @@ const _: () = assert!(
     !matches!(UPLINK, Kind::WifiTcp) || cfg!(feature = "wifi-tcp"),
     "the wifi-tcp uplink needs the crate's wifi-tcp feature (dagon gen lists it in Cargo.toml)"
 );
+const _: () = assert!(
+    !matches!(UPLINK, Kind::Ble) || cfg!(feature = "ble"),
+    "the ble uplink needs the crate's ble feature (dagon gen lists it in Cargo.toml)"
+);
 
 /// Every task of the application registers here; the watchdog is fed only
 /// while none of them is overdue.
@@ -39,7 +43,7 @@ async fn main(spawner: Spawner) {
     let mut p = esp_hal::init(esp_hal::Config::default());
     let armed = node::arm_watchdog(p.RTC_TIMER.reborrow());
     esp_rtos::start(TimerGroup::new(p.TIMG0).timer0, p.FROM_CPU_INTR0);
-    #[cfg(not(feature = "wifi-tcp"))]
+    #[cfg(not(any(feature = "wifi-tcp", feature = "ble")))]
     board::start(
         armed,
         dagon_pins!(p),
@@ -55,6 +59,19 @@ async fn main(spawner: Spawner) {
         &LIVENESS,
         node::WifiPeripherals {
             wifi: p.WIFI,
+            station: spawner,
+        },
+    );
+    // The ble uplink too: the controller and the GATT server run on this
+    // executor.
+    #[cfg(feature = "ble")]
+    board::start_ble(
+        armed,
+        dagon_pins!(p),
+        NodeConfig::app(app::dagon()),
+        &LIVENESS,
+        node::BlePeripherals {
+            bt: p.BT,
             station: spawner,
         },
     );

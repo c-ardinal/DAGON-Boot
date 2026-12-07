@@ -47,7 +47,7 @@ fn the_built_in_definitions_give_the_listen_window_per_link_kind() {
         let have: Vec<_> = r.kinds.iter().map(|(k, on)| (*k, *on)).collect();
         assert_eq!(have, expected, "{}", m.id);
         // The app's kinds the boot stage does not run (the ESP32-S3's
-        // wifi-tcp, which only an app built with it has) are left out.
+        // wifi-tcp and ble, which only an app built with them has) are left out.
         let all: Vec<LinkKind> = m.links.up.iter().chain(&m.links.down).copied().collect();
         let listed: Vec<LinkKind> = r.kinds.keys().copied().collect();
         assert!(

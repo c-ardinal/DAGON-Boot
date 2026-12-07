@@ -1,6 +1,6 @@
 //! How long the links and the flash take, so a simulated write runs about
 //! as long as it does on hardware: the uplink between the PC and the node
-//! it is connected to (USB CDC, a USB-UART adapter, Wi-Fi TCP), each relay
+//! it is connected to (USB CDC, a USB-UART adapter, Wi-Fi TCP, BLE), each relay
 //! link at the rate of its port's kind, and the sector erase and final
 //! check of a transfer.
 //!
@@ -27,10 +27,14 @@ pub enum Medium {
     Uart,
     /// A TCP connection over Wi-Fi: some latency, reconnects after a reboot.
     WifiTcp,
+    /// A GATT connection over BLE: slow, the node's UART-sized frames cut
+    /// into ATT packets, a connection interval per exchange, reconnects
+    /// after a reboot.
+    Ble,
 }
 
 impl Medium {
-    pub const ALL: [Medium; 3] = [Medium::UsbCdc, Medium::Uart, Medium::WifiTcp];
+    pub const ALL: [Medium; 4] = [Medium::UsbCdc, Medium::Uart, Medium::WifiTcp, Medium::Ble];
 
     /// The medium for an uplink kind; None for kinds the simulator does not have.
     pub fn of(kind: LinkKind) -> Option<Medium> {
@@ -38,6 +42,7 @@ impl Medium {
             LinkKind::UsbCdc => Some(Medium::UsbCdc),
             LinkKind::Uart => Some(Medium::Uart),
             LinkKind::WifiTcp => Some(Medium::WifiTcp),
+            LinkKind::Ble => Some(Medium::Ble),
             _ => None,
         }
     }
@@ -47,18 +52,21 @@ impl Medium {
             Medium::UsbCdc => LinkKind::UsbCdc,
             Medium::Uart => LinkKind::Uart,
             Medium::WifiTcp => LinkKind::WifiTcp,
+            Medium::Ble => LinkKind::Ble,
         }
     }
 
     pub fn max_payload(self) -> usize {
         match self {
             Medium::UsbCdc | Medium::WifiTcp => max_payload::USB,
-            Medium::Uart => max_payload::UART,
+            // The node holds one reply of a UART frame's size
+            // (targets/mcu/esp32s3/src/ble.rs, TX_BYTES).
+            Medium::Uart | Medium::Ble => max_payload::UART,
         }
     }
 
     /// Whether the link stays open while the node reboots (a USB-UART
-    /// adapter does; USB CDC and TCP go away and are opened again).
+    /// adapter does; USB CDC, TCP and BLE go away and are opened again).
     pub fn stays_on_reboot(self) -> bool {
         self == Medium::Uart
     }
@@ -69,6 +77,7 @@ impl Medium {
             Medium::UsbCdc => (USB_BYTES_PER_MS, EXCHANGE_MS),
             Medium::Uart => (UART_BYTES_PER_MS, EXCHANGE_MS),
             Medium::WifiTcp => (WIFI_BYTES_PER_MS, WIFI_LATENCY_MS),
+            Medium::Ble => (BLE_BYTES_PER_MS, BLE_LATENCY_MS),
         }
     }
 }
@@ -79,6 +88,10 @@ const USB_BYTES_PER_MS: f64 = 1_000.0;
 /// Wi-Fi TCP: a few hundred kB/s, with a round trip of several ms.
 const WIFI_BYTES_PER_MS: f64 = 300.0;
 const WIFI_LATENCY_MS: f64 = 8.0;
+/// BLE notifications of up to 244 bytes, a few per 15 ms connection
+/// interval: tens of kB/s, a round trip of about two intervals.
+const BLE_BYTES_PER_MS: f64 = 40.0;
+const BLE_LATENCY_MS: f64 = 30.0;
 const I2C_BYTES_PER_MS: f64 = 25.0;
 const UART_BYTES_PER_MS: f64 = 11.0;
 /// Fixed cost of one exchange (USB round trip, the relaying node's work).
@@ -413,14 +426,19 @@ mod tests {
             .iter()
             .map(|m| exchange_ms(&data, *m, &[], |_, _, _| 0))
             .collect();
-        assert!(t[0] < t[2] && t[2] < t[1], "usb < wifi < uart: {t:?}");
+        assert!(
+            t[0] < t[2] && t[2] < t[3] && t[3] < t[1],
+            "usb < wifi < ble < uart: {t:?}"
+        );
         assert_eq!(Medium::Uart.max_payload(), max_payload::UART);
+        assert_eq!(Medium::Ble.max_payload(), max_payload::UART);
         assert!(Medium::Uart.stays_on_reboot());
         assert!(!Medium::WifiTcp.stays_on_reboot());
+        assert!(!Medium::Ble.stays_on_reboot());
         for m in Medium::ALL {
             assert_eq!(Medium::of(m.kind()), Some(m));
         }
-        assert_eq!(Medium::of(LinkKind::Ble), None);
+        assert_eq!(Medium::of(LinkKind::Can), None);
     }
 
     #[test]

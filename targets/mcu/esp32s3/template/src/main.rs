@@ -37,6 +37,10 @@ const _: () = assert!(
     !matches!(UPLINK, Kind::WifiTcp) || cfg!(feature = "wifi-tcp"),
     "the wifi-tcp uplink needs the crate's wifi-tcp feature (dagon gen lists it in Cargo.toml)"
 );
+const _: () = assert!(
+    !matches!(UPLINK, Kind::Ble) || cfg!(feature = "ble"),
+    "the ble uplink needs the crate's ble feature (dagon gen lists it in Cargo.toml)"
+);
 
 /// The bit rate of this node's UART link, from the 構成 (wiring.rs). The
 /// coordinator's UART, which no link of the 構成 names, runs at the 構成's
@@ -73,7 +77,7 @@ async fn main(spawner: Spawner) {
         board: node::plain_board(&ERASE_REGIONS),
         board_extension: None,
     };
-    #[cfg(not(feature = "wifi-tcp"))]
+    #[cfg(not(any(feature = "wifi-tcp", feature = "ble")))]
     node::start(
         armed,
         dagon,
@@ -91,6 +95,20 @@ async fn main(spawner: Spawner) {
         &LIVENESS,
         node::WifiPeripherals {
             wifi: p.WIFI,
+            station: spawner,
+        },
+    );
+    // The ble uplink too: the controller and the GATT server run on this
+    // executor.
+    #[cfg(feature = "ble")]
+    node::start_ble(
+        armed,
+        dagon,
+        p.FROM_CPU_INTR1,
+        NodeConfig::app(app::dagon()),
+        &LIVENESS,
+        node::BlePeripherals {
+            bt: p.BT,
             station: spawner,
         },
     );

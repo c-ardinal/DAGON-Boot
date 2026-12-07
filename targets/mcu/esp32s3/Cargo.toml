@@ -10,7 +10,7 @@ publish = false
 mcu = "esp32s3"
 # Firmware clippy runs in CI (scripts/ci_crates.py --firmware-lint); the
 # target is .cargo/config.toml's, the toolchain rust-toolchain.toml's.
-lint = { features = ["", "conform", "masked-time", "erase-time", "usb-reattach", "wifi-tcp"], env = { DAGON_WIFI_SSID = "lint" } }
+lint = { features = ["", "conform", "masked-time", "erase-time", "usb-reattach", "wifi-tcp", "ble"], env = { DAGON_WIFI_SSID = "lint" } }
 
 # DAGON on the ESP32-S3 (kind V, behind the ESP-IDF 2nd stage with rollback):
 # flash and otadata slot store, watchdog and liveness, boot selection, link
@@ -53,13 +53,33 @@ erase-time = ["hal", "dagon-node/erase-time"]
 # does not reset the bus after a start (src/usb_reattach.rs), for the
 # hardware test of whether this chip needs it.
 usb-reattach = ["hal"]
+# The ble uplink (src/ble.rs): a GATT service the page writes and is
+# notified through, beside the UART and USB links. Off by default, for the
+# same reason as wifi-tcp; one radio link per build.
+ble = [
+    "hal",
+    "radio",
+    "dep:esp-radio",
+    "esp-radio/ble",
+    "dep:esp-alloc",
+    "dep:trouble-host",
+    "dep:bt-hci",
+    "dep:heapless",
+    "esp-rtos/esp-radio",
+    "esp-rtos/esp-alloc",
+]
+# A radio uplink (wifi-tcp or ble): the node's third link. Not for use on
+# its own; the two features that enable it are exclusive.
+radio = []
 # The wifi-tcp uplink (src/wifi.rs): a Wi-Fi station and one TCP listener
 # beside the UART and USB links. Off by default: the radio adds its driver,
 # a TCP/IP stack and a heap to the image.
 wifi-tcp = [
     "hal",
+    "radio",
     "dep:esp-radio",
     "dep:esp-alloc",
+    "esp-radio/wifi",
     "dep:embassy-net",
     "esp-rtos/esp-radio",
     "esp-rtos/esp-alloc",
@@ -76,12 +96,15 @@ dagon-mcu-common = { path = "../common" }
 dagon-node = { path = "../node" }
 dagon-port = { path = "../../../crates/dagon-port" }
 dagon-proto = { path = "../../../crates/dagon-proto" }
+# The bytes between the radio's task and the link task (src/ble.rs).
+embassy-sync = "0.8"
 
 [build-dependencies]
 # The constants of dagon-mcu.toml (build.rs).
 dagon-mcu-build = { path = "../build" }
 
 [dev-dependencies]
+critical-section = { version = "1", features = ["std"] }
 dagon-agent = { path = "../../../crates/dagon-agent", features = ["store-tests"] }
 ed25519-compact = { version = "2.6", default-features = false }
 
@@ -104,9 +127,12 @@ embassy-futures = { version = "0.1", optional = true }
 embassy-time = { version = "0.5", optional = true }
 embedded-io-async = { version = "0.7", optional = true }
 static_cell = { version = "2", optional = true }
-esp-radio = { version = "=1.0.0-beta.1", features = ["esp32s3", "wifi", "unstable"], optional = true }
+esp-radio = { version = "=1.0.0-beta.1", features = ["esp32s3", "unstable"], optional = true }
 esp-alloc = { version = "0.11", features = ["esp32s3"], optional = true }
 embassy-net = { version = "0.9", features = ["tcp", "dhcpv4", "medium-ethernet"], optional = true }
+trouble-host = { version = "0.7", optional = true }
+bt-hci = { version = "0.9", optional = true }
+heapless = { version = "0.9", optional = true }
 
 [profile.release]
 opt-level = "s"

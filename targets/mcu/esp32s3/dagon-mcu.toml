@@ -94,10 +94,11 @@ fast_ppm = 20_000
 slow_ppm = 20_000
 
 # Link kinds the firmware implements (src/links.rs LINK_KINDS). wifi-tcp
-# runs in a build with the package's `wifi-tcp` feature (src/wifi.rs), which
-# `dagon gen` turns on for a coordinator whose uplink is wifi-tcp.
+# and ble run in a build with the package's feature of that name
+# (src/wifi.rs, src/ble.rs), which `dagon gen` turns on for a coordinator
+# whose uplink is one of them.
 [links]
-up = ["uart", "usb-cdc", "wifi-tcp"]
+up = ["uart", "usb-cdc", "wifi-tcp", "ble"]
 
 # The chip may be the coordinator of a topology: the node the PC reaches
 # over one of its uplinks (over Wi-Fi, a wifi-tcp one). It relays to no

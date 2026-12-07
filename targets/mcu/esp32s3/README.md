@@ -68,7 +68,7 @@ kinds this package offers (`links::LINK_KINDS`):
 | `usb-cdc` | Yes | No |
 | `uart` | Yes | No |
 | `i2c` | NotYet | No |
-| `ble` | NotYet | No |
+| `ble` | Yes | No |
 | `wifi-tcp` | Yes | No |
 | `ethernet` | NotYet | No |
 | `can` | NotYet | No |
@@ -97,6 +97,30 @@ kinds this package offers (`links::LINK_KINDS`):
   - Not yet checked on hardware: joining and re-joining, the reconnect time after a
     restart (DHCP included), a power cut while the network is down, the throughput,
     and how flash erases (interrupts masked) affect the connection.
+- Up `ble` (`ble::Ble`, `Reconnect::Reenumerates`), in a build with the `ble`
+  feature, which `dagon gen` turns on for a coordinator whose uplink is ble. The
+  node is a BLE peripheral advertising as `DAGON` with one GATT service; DAGON
+  Console connects with Web Bluetooth (`host: browser`). `wifi-tcp` and `ble` are
+  exclusive: one radio uplink per build.
+  - Service `8b36d196-8771-47f6-91cc-7db14c7cb11f`: characteristic RX
+    `8b36d197-...` (write, write without response; page to node) and TX
+    `8b36d198-...` (notify; node to page), the same suffix as the service.
+  - The bytes are the frames of the other links, cut into pieces of one ATT
+    packet (20 to 244 bytes, by the connection's ATT MTU), with no delimiter of
+    their own. The node holds two frames of received bytes and one reply; the
+    largest payload is the UART one (1,024 bytes). Bytes beyond that, or a
+    disconnect, drop the frame being received.
+  - One central at a time; the node advertises again after it disconnects. A
+    reply the page does not take within 500 ms fails (the link is then down).
+  - The controller and the host stack (trouble-host) run on the app's thread-mode
+    executor (`node::start_ble` takes its spawner); the link task reads and writes
+    through `ble::Shared` (pipes under a critical section). The controller
+    allocates from a heap of 64 KiB (esp-alloc).
+  - The CLI does not connect over BLE (a BLE stack would be a new dependency on
+    every PC platform); `dagon` refuses a ble uplink.
+  - Not yet checked on hardware: pairing with a browser, an update over BLE, the
+    reconnect after a restart, the throughput, and how flash erases (interrupts
+    masked) affect the connection.
 
 ### Generator contract
 
@@ -112,7 +136,7 @@ Variants by name: `usb-cdc` `UsbCdc`, `uart` `Uart`, `i2c` `I2c`, `ble`
 `Ble`, `wifi-tcp` `WifiTcp`, `ethernet` `Ethernet`, `can` `Can`. The
 template checks them at compile time; a kind this package does not offer
 in that direction stops the build with a message naming the hop, e.g.
-`uplink ble: not available yet on esp32s3`:
+`uplink i2c: not available yet on esp32s3`:
 
 ```rust
 use dagon_mcu_esp32s3::links::{self, Kind};

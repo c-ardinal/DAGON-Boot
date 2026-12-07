@@ -61,10 +61,6 @@ pub enum InTree {
     /// The code that carries it, as `crate::Item` paths: for a port, the
     /// trait a replacement implements.
     Has(&'static [&'static str]),
-    /// A port this tree has no trait for: the `crate::Trait` path its
-    /// trait is to have. A trait of that name anywhere in the tree fails
-    /// the catalog's checks until the record says `Has`.
-    Planned(&'static str),
     /// A part that is not a port, which this tree lacks: what it lacks.
     Lacks(&'static str),
 }
@@ -138,7 +134,7 @@ const KEY_FILE: &str = "a key file, whose path `--key` or `DAGON_SIGNING_KEY` na
 const NO_BOOT_RECORD: &str = "The firmware writes no boot record.";
 const NO_SANDBOX: &str = "There is no sandbox at run time (Service ABI, Entry Gate, Operation Cancellation, Fault Unwind, Lockup Fuse, Reset Cleanup, SandboxArch). Definitions are checked and protection maps are generated.";
 
-use InTree::{Has, Lacks, Planned};
+use InTree::{Has, Lacks};
 use Layer::{App, Boot, Host, Relay};
 use Service as S;
 use Trust::{Additive, Never, TrustedOnly, Untrusted};
@@ -341,15 +337,6 @@ pub const PORTS: &[Port] = &[
         Has(&["dagon_host::Agent"]),
     ),
     port(
-        "Action",
-        "a program or request run after a host event",
-        &[on(Host, "data-defined (action definitions)")],
-        Untrusted,
-        "",
-        &[],
-        Planned("dagon_host::Action"),
-    ),
-    port(
         "ImageLifecycle",
         "the image-lifecycle machine over the slot store and the state log",
         &[on(Boot, DAGON), on(App, DAGON)],
@@ -428,15 +415,10 @@ mod tests {
     }
 
     #[test]
-    fn a_port_lacking_its_trait_names_where_it_goes() {
+    fn every_port_names_its_trait() {
         for p in PORTS {
             match p.in_tree {
                 InTree::Has(paths) => assert!(!paths.is_empty(), "{}", p.id),
-                InTree::Planned(at) => {
-                    assert!(p.trust.is_port(), "{}", p.id);
-                    let (krate, name) = at.rsplit_once("::").expect("a crate::Trait path");
-                    assert!(krate.starts_with("dagon_") && name == p.id, "{}", p.id);
-                }
                 InTree::Lacks(why) => {
                     assert!(!p.trust.is_port() && !why.is_empty(), "{}", p.id)
                 }

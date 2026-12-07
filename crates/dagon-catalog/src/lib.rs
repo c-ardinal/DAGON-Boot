@@ -457,29 +457,10 @@ pub fn ports_md(ports: &[Port], lang: Lang<'_>) -> String {
 }
 
 /// The limitations page's list of what this tree lacks of the catalog:
-/// the ports with no trait in the code and where each is to go, then each
-/// part's own words.
+/// each part's own words. Every port has its trait (`InTree::Has`), so
+/// only the parts that are not ports can lack.
 pub fn gaps_md(ports: &[Port], lang: Lang<'_>) -> String {
-    let lacking = ports.iter().filter_map(|p| match p.in_tree {
-        InTree::Planned(at) => Some((p.id, at)),
-        _ => None,
-    });
-    let mut s = match lang {
-        Lang::Ja(_) => format!(
-            "- 置換用のトレイトがコードに存在しないポート（括弧内は予定の配置）: {}\n",
-            lacking
-                .map(|(id, at)| format!("`{id}`（`{at}`）"))
-                .collect::<Vec<_>>()
-                .join("、")
-        ),
-        Lang::En => format!(
-            "- Ports with no trait in the code (where it is to go): {}\n",
-            lacking
-                .map(|(id, at)| format!("`{id}` (`{at}`)"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    };
+    let mut s = String::new();
     for p in ports {
         if let InTree::Lacks(why) = p.in_tree {
             if !why.is_empty() {

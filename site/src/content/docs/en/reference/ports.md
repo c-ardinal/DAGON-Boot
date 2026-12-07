@@ -46,7 +46,6 @@ Trust:
 | `KeyStore` | receives the signing key from where the user chose to keep it (an environment variable, the OS key store, 1Password and so on) | host | a key file, whose path `--key` or `DAGON_SIGNING_KEY` names | untrusted (the host is trusted by definition; the device verifies) | – |
 | `BuildRunner` | building node images | host | cargo | untrusted | – |
 | `Agent` | an external agent the CLI and the page hand requests to | host | data-defined (agent definitions) | untrusted | – |
-| `Action` | a program or request run after a host event | host | data-defined (action definitions) | untrusted | – |
 
 ## Parts that are not ports
 

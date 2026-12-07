@@ -656,6 +656,16 @@ impl Link {
         // Every request starts with a gated feed (execution model, section
         // 12, rule 4); on trial the trial watchdog feeds nothing.
         self.wdt.borrow_mut().feed();
+        // Another TCP connection or BLE central: another requester, whose
+        // session starts afresh (no HELLO, cached reply or transfer of the
+        // last one).
+        #[cfg(feature = "radio")]
+        if matches!(via, Via::Air)
+            && self.air.as_mut().is_some_and(|t| t.take_new_peer())
+            && core::mem::take(&mut self.up[via as usize])
+        {
+            self.agent.link_down_on(via as usize, via.code(), NO_ADDR);
+        }
         let start = now_ms();
         let up = &mut self.up[via as usize];
         if !*up {

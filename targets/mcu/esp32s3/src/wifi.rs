@@ -112,6 +112,8 @@ pub struct Listener<S> {
     /// while there is none.
     cur: usize,
     connected: bool,
+    /// A connection was made since the last [`Stream::take_new_peer`].
+    new_peer: bool,
 }
 
 impl<S: Socket> Listener<S> {
@@ -120,6 +122,7 @@ impl<S: Socket> Listener<S> {
             sockets: [a, b],
             cur: 0,
             connected: false,
+            new_peer: false,
         }
     }
 
@@ -146,6 +149,10 @@ impl<S: Socket> Stream for Listener<S> {
     /// retransmission apart: a partial frame waits as long as the idle limit.
     const GAP_MS: u32 = STREAM_GAP_MS;
 
+    fn take_new_peer(&mut self) -> bool {
+        core::mem::take(&mut self.new_peer)
+    }
+
     /// Waits for bytes on the open connection, and for a connection when
     /// there is none. `Err` when a connection ends or is replaced: the bytes
     /// of a frame it carried in part are lost with it.
@@ -157,11 +164,15 @@ impl<S: Socket> Stream for Listener<S> {
                 // Either socket may take the next connection (the spare may
                 // already hold one that came while the last one closed).
                 match first(cur.accept(), spare.accept()).await {
-                    First::A(Ok(())) => self.connected = true,
+                    First::A(Ok(())) => {
+                        self.connected = true;
+                        self.new_peer = true;
+                    }
                     First::A(Err(())) => cur.abort(),
                     First::B(Ok(())) => {
                         self.cur ^= 1;
                         self.connected = true;
+                        self.new_peer = true;
                     }
                     First::B(Err(())) => spare.abort(),
                 }
@@ -179,6 +190,7 @@ impl<S: Socket> Stream for Listener<S> {
                 First::B(Ok(())) => {
                     cur.abort();
                     self.cur ^= 1;
+                    self.new_peer = true;
                     return Err(());
                 }
                 First::B(Err(())) => spare.abort(),
@@ -518,6 +530,7 @@ mod tests {
         let mut l = Listener::new(a, b);
         assert_eq!(read(&mut l), Some(Err(())));
         assert_eq!(l.sockets[0].aborted, 1, "the old connection is dropped");
+        assert!(l.take_new_peer(), "the new connection is another requester");
         assert!(l.connected());
         assert_eq!(read(&mut l), Some(Ok(b"new".to_vec())));
         assert_eq!(now(l.send(b"to new")), Some(Ok(())));
@@ -536,6 +549,8 @@ mod tests {
         assert!(!l.connected());
         assert_eq!(read(&mut l), Some(Ok(b"back".to_vec())));
         assert!(l.connected());
+        assert!(l.take_new_peer(), "another requester");
+        assert!(!l.take_new_peer());
         assert_eq!(l.sockets[1].aborted, 0, "the spare's connection is kept");
     }
 

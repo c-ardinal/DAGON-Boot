@@ -74,6 +74,8 @@ pub struct Shared {
     dropped: Signal<Raw, ()>,
     lost: AtomicBool,
     connected: AtomicBool,
+    /// A central connected since the link last asked ([`Shared::take_new_peer`]).
+    new_peer: AtomicBool,
     chunk: AtomicUsize,
 }
 
@@ -92,6 +94,7 @@ impl Shared {
             dropped: Signal::new(),
             lost: AtomicBool::new(false),
             connected: AtomicBool::new(false),
+            new_peer: AtomicBool::new(false),
             chunk: AtomicUsize::new(CHUNK_MIN),
         }
     }
@@ -104,6 +107,7 @@ impl Shared {
         self.tx.clear();
         self.lost.store(false, Ordering::Release);
         self.chunk.store(chunk_len(mtu), Ordering::Release);
+        self.new_peer.store(true, Ordering::Release);
         self.connected.store(true, Ordering::Release);
     }
 
@@ -157,6 +161,12 @@ impl Shared {
     }
 
     // The link's side.
+
+    /// Whether a central connected since the last call: its frames are
+    /// another requester's.
+    pub fn take_new_peer(&self) -> bool {
+        self.new_peer.swap(false, Ordering::AcqRel)
+    }
 
     /// Whether a central is connected.
     pub fn is_connected(&self) -> bool {
@@ -232,6 +242,10 @@ impl<T: SendLimit> Stream for BlePort<T> {
     const KIND: Kind = Kind::Ble;
     const RECONNECT: Reconnect = Reconnect::Reenumerates;
     const GAP_MS: u32 = STREAM_GAP_MS;
+
+    fn take_new_peer(&mut self) -> bool {
+        self.shared.take_new_peer()
+    }
 
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, ()> {
         self.shared.read(buf).await
@@ -571,7 +585,10 @@ mod tests {
         assert_eq!(send.as_mut().poll(cx), Poll::Ready(Err(())));
         assert_eq!(read(s), Some(Err(())));
         assert_eq!(read(s), None);
+        assert!(s.take_new_peer(), "the first central");
         s.connected(23);
+        assert!(s.take_new_peer(), "a central again: another requester");
+        assert!(!s.take_new_peer());
         s.received(b"next");
         assert_eq!(read(s), Some(Ok(b"next".to_vec())));
     }

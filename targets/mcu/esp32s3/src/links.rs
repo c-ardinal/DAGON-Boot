@@ -34,6 +34,12 @@ pub trait Stream {
     /// a longer one, and a long synchronous section does not drop its
     /// partial frame (its bytes wait in order in the stack).
     const GAP_MS: u32 = INTER_BYTE_TIMEOUT_MS;
+    /// Whether another peer took the stream since the last call (a new TCP
+    /// connection, a BLE central that connected again): the next frame is
+    /// another requester's. A byte line never changes peer.
+    fn take_new_peer(&mut self) -> bool {
+        false
+    }
     /// Waits for at least one byte and returns how many it read; `Err`
     /// when bytes were lost (a FIFO overflow, a line error).
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, ()>;
@@ -122,6 +128,11 @@ impl<S: Stream> StreamLink<S> {
 
     /// Drops a partial frame (after a synchronous section of 20 ms or
     /// more, its gaps are unknown).
+    /// [`Stream::take_new_peer`] of the stream below.
+    pub fn take_new_peer(&mut self) -> bool {
+        self.stream.take_new_peer()
+    }
+
     pub fn drop_partial(&mut self) {
         if S::GAP_MS <= INTER_BYTE_TIMEOUT_MS {
             self.rx.cut.drop_partial();

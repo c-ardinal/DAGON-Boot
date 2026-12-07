@@ -15,12 +15,16 @@ const options = ['', ...versions].map((v) => ({
   selected: v === version,
   label: v ? `v${v}` : en ? 'Latest' : '最新',
 }));
+// The select is as wide as its longest label (an ASCII character about 0.6em, any other 1em) plus the
+// icon, the arrow and the padding (3.5em), so that a version such as v0.1.0 is not cut off.
+const text = (label: string) => [...label].reduce((w, c) => w + (c.charCodeAt(0) < 0x80 ? 0.6 : 1), 0);
+const width = `${(Math.max(...options.map((o) => text(o.label))) + 3.5).toFixed(1)}em`;
 ---
 
 <Default />
 {versions.length > 0 && (
   <dagon-version-select data-page={page} data-home={en ? 'en/' : ''}>
-    <Select icon="code-branch" label={en ? 'Documentation version' : 'ドキュメントのバージョン'} options={options} width="5.5em" />
+    <Select icon="code-branch" label={en ? 'Documentation version' : 'ドキュメントのバージョン'} options={options} width={width} />
   </dagon-version-select>
 )}
 

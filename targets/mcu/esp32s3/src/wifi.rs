@@ -330,7 +330,8 @@ pub(crate) mod node_wifi {
     /// Builds the TCP/IP stack (DHCP) on the link task's executor, runs it
     /// there and returns the link on its two sockets.
     pub fn link(radio: Radio, spawner: &Spawner) -> Option<WifiTcp> {
-        static RESOURCES: StaticCell<StackResources<2>> = StaticCell::new();
+        // DHCP takes a socket of its own besides the listener's two.
+        static RESOURCES: StaticCell<StackResources<3>> = StaticCell::new();
         static BUFFERS: StaticCell<[[u8; BUF]; 4]> = StaticCell::new();
         let seed = {
             let rng = esp_hal::rng::Rng::new();

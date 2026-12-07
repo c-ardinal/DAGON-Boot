@@ -27,6 +27,9 @@ use crate::wifi::{first, First};
 
 /// The service the page looks for (Web Bluetooth's `optionalServices`).
 pub const SERVICE: &str = "8b36d196-8771-47f6-91cc-7db14c7cb11f";
+/// [`SERVICE`] as a number, for the advertisement (the page's chooser finds
+/// the node by the service it advertises).
+pub const SERVICE_U128: u128 = 0x8b36d196_8771_47f6_91cc_7db14c7cb11f;
 /// Page to node: the page writes the bytes of its frames here.
 pub const RX: &str = "8b36d197-8771-47f6-91cc-7db14c7cb11f";
 /// Node to page: the node notifies the bytes of its frames here.
@@ -254,7 +257,7 @@ mod node_ble {
     use static_cell::StaticCell;
     use trouble_host::prelude::*;
 
-    use super::{BlePort, SendLimit, Shared, CHUNK_MAX};
+    use super::{BlePort, SendLimit, Shared, CHUNK_MAX, SERVICE_U128};
     use crate::links::StreamLink;
     use crate::sys::now_ms;
 
@@ -350,6 +353,8 @@ mod node_ble {
             &[
                 AdStructure::Flags(LE_GENERAL_DISCOVERABLE | BR_EDR_NOT_SUPPORTED),
                 AdStructure::CompleteLocalName(NAME.as_bytes()),
+                // Little-endian, as on the air.
+                AdStructure::CompleteServiceUuids128(&[SERVICE_U128.to_le_bytes()]),
             ],
             &mut adv,
         ) else {
@@ -599,6 +604,11 @@ mod tests {
         assert_eq!(now(s.next_chunk(&mut buf)), None);
         let mut port = BlePort::new(s, Never);
         assert_eq!(now(port.send(b"r")), None);
+    }
+
+    #[test]
+    fn the_advertised_service_is_the_service() {
+        assert_eq!(format!("{SERVICE_U128:032x}"), SERVICE.replace('-', ""));
     }
 
     #[test]

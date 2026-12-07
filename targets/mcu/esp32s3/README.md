@@ -86,7 +86,10 @@ kinds this package offers (`links::LINK_KINDS`):
     empty for an open network), `DAGON_TCP_PORT` (default 4280).
   - One connection at a time: a new connection replaces the open one (a PC whose
     dagon stopped without closing it leaves one open), and a connection with nothing
-    received or acknowledged for 20 s is dropped (keep-alive every 5 s).
+    received or acknowledged for 20 s is dropped (keep-alive every 5 s). A
+    connection made on the spare socket while the open one closes is kept.
+  - A partial frame waits 5 s for its next segment (TCP delivers in order), not
+    the UART's 20 ms, and a long synchronous section does not drop it.
   - The station joins again 2 s after the network drops it. The Wi-Fi driver runs
     on the app's thread-mode executor (`node::start_wifi_tcp` takes its spawner):
     the driver's calls block on the radio's own task, which an interrupt executor
@@ -110,8 +113,11 @@ kinds this package offers (`links::LINK_KINDS`):
     their own. The node holds two frames of received bytes and one reply; the
     largest payload is the UART one (1,024 bytes). Bytes beyond that, or a
     disconnect, drop the frame being received.
-  - One central at a time; the node advertises again after it disconnects. A
+  - One central at a time; the node advertises again after it disconnects, with
+    the service UUID in the advertisement (the page's chooser filters by it). A
     reply the page does not take within 500 ms fails (the link is then down).
+  - A partial frame waits 4 s for its next packet (a connection interval may
+    be up to 4 s), not the UART's 20 ms.
   - The controller and the host stack (trouble-host) run on the app's thread-mode
     executor (`node::start_ble` takes its spawner); the link task reads and writes
     through `ble::Shared` (pipes under a critical section). The controller
@@ -121,6 +127,9 @@ kinds this package offers (`links::LINK_KINDS`):
   - Not yet checked on hardware: pairing with a browser, an update over BLE, the
     reconnect after a restart, the throughput, and how flash erases (interrupts
     masked) affect the connection.
+
+- As the 構成's coordinator (`wiring::NODE.hub`), the node answers HELLO in
+  the hub role: the templates pass `NodeConfig::app(..).hub(wiring::NODE.hub)`.
 
 ### Generator contract
 

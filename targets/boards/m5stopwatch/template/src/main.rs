@@ -47,7 +47,7 @@ async fn main(spawner: Spawner) {
     board::start(
         armed,
         dagon_pins!(p),
-        NodeConfig::app(app::dagon()),
+        NodeConfig::app(app::dagon()).hub(wiring::NODE.hub),
         &LIVENESS,
     );
     // The wifi-tcp uplink too: the Wi-Fi station runs on this executor.
@@ -55,7 +55,7 @@ async fn main(spawner: Spawner) {
     board::start_wifi_tcp(
         armed,
         dagon_pins!(p),
-        NodeConfig::app(app::dagon()),
+        NodeConfig::app(app::dagon()).hub(wiring::NODE.hub),
         &LIVENESS,
         node::WifiPeripherals {
             wifi: p.WIFI,
@@ -68,7 +68,7 @@ async fn main(spawner: Spawner) {
     board::start_ble(
         armed,
         dagon_pins!(p),
-        NodeConfig::app(app::dagon()),
+        NodeConfig::app(app::dagon()).hub(wiring::NODE.hub),
         &LIVENESS,
         node::BlePeripherals {
             bt: p.BT,

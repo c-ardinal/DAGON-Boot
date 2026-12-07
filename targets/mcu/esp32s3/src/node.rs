@@ -113,6 +113,9 @@ pub struct NodeConfig {
     /// HELLO mode: `payload::mode::APP` (ota_0/ota_1) or `AGENT` (factory).
     pub mode: u8,
     pub app: App,
+    /// HELLO role: `payload::role::NODE`, or `HUB` for the 構成's
+    /// coordinator ([`NodeConfig::hub`]).
+    pub role: u8,
 }
 
 impl NodeConfig {
@@ -121,6 +124,7 @@ impl NodeConfig {
         Self {
             mode: dagon_proto::payload::mode::APP,
             app,
+            role: dagon_proto::payload::role::NODE,
         }
     }
 
@@ -129,6 +133,20 @@ impl NodeConfig {
         Self {
             mode: dagon_proto::payload::mode::AGENT,
             app: App::new(always),
+            role: dagon_proto::payload::role::NODE,
+        }
+    }
+
+    /// Answers HELLO as the node connected to the PC (`role::HUB`) when
+    /// `hub`: the 構成's coordinator (wiring.rs `NODE.hub`).
+    pub const fn hub(self, hub: bool) -> Self {
+        Self {
+            role: if hub {
+                dagon_proto::payload::role::HUB
+            } else {
+                dagon_proto::payload::role::NODE
+            },
+            ..self
         }
     }
 }
@@ -192,6 +210,7 @@ pub use crate::sys::now_ms;
 /// What the link task starts with besides the peripherals.
 struct Start {
     mode: u8,
+    role: u8,
     confirm: Confirm,
     chain: NodeChain,
 }
@@ -292,6 +311,7 @@ fn start_links(
     );
     let start = Start {
         mode: cfg.mode,
+        role: cfg.role,
         confirm: cfg.app.confirm,
         chain,
     };
@@ -543,7 +563,7 @@ impl Link {
         }
         publish_startup(&mut store);
         let mut agent = Node::with_links(
-            crate::config(start.mode, crate::target_tag(p.target_tag)),
+            crate::config_as(start.mode, crate::target_tag(p.target_tag), start.role),
             Ed25519Compact::new(crate::PUBKEY),
             store,
             start.chain,

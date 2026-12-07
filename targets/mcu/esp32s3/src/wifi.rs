@@ -23,6 +23,10 @@ use core::task::Poll;
 
 use crate::links::{Kind, Reconnect, Stream};
 
+/// A partial frame is dropped after this long without a byte (TCP delivers
+/// whole and in order; a retransmission may take a few seconds).
+pub const STREAM_GAP_MS: u32 = 5_000;
+
 /// The TCP port the node listens on when the build does not set
 /// `DAGON_TCP_PORT` (the port in the CLI's `--port tcp://` examples).
 pub const DEFAULT_PORT: u16 = 4280;
@@ -63,7 +67,9 @@ pub const fn parse_port(s: &str) -> Option<u16> {
 #[allow(async_fn_in_trait)]
 pub trait Socket {
     /// Listens on the port and waits until a connection is made; `Err`
-    /// when the socket cannot listen (the listener then aborts it).
+    /// when the socket cannot listen (the listener then aborts it). Called
+    /// again on a socket that is already listening or connected, it keeps
+    /// that state: a connection made while nothing awaited it is not lost.
     async fn accept(&mut self) -> Result<(), ()>;
     /// Waits for received bytes; `Ok(0)` when the PC closed the connection,
     /// `Err` when it was reset or timed out.
@@ -136,6 +142,9 @@ impl<S: Socket> Listener<S> {
 impl<S: Socket> Stream for Listener<S> {
     const KIND: Kind = Kind::WifiTcp;
     const RECONNECT: Reconnect = Reconnect::Reenumerates;
+    /// TCP delivers in order and without loss, in segments a round trip or a
+    /// retransmission apart: a partial frame waits as long as the idle limit.
+    const GAP_MS: u32 = STREAM_GAP_MS;
 
     /// Waits for bytes on the open connection, and for a connection when
     /// there is none. `Err` when a connection ends or is replaced: the bytes
@@ -145,10 +154,16 @@ impl<S: Socket> Stream for Listener<S> {
             let connected = self.connected;
             let (cur, spare) = self.split();
             if !connected {
-                if cur.accept().await.is_ok() {
-                    self.connected = true;
-                } else {
-                    cur.abort();
+                // Either socket may take the next connection (the spare may
+                // already hold one that came while the last one closed).
+                match first(cur.accept(), spare.accept()).await {
+                    First::A(Ok(())) => self.connected = true,
+                    First::A(Err(())) => cur.abort(),
+                    First::B(Ok(())) => {
+                        self.cur ^= 1;
+                        self.connected = true;
+                    }
+                    First::B(Err(())) => spare.abort(),
                 }
                 continue;
             }
@@ -191,7 +206,7 @@ impl<S: Socket> Stream for Listener<S> {
 #[cfg(all(target_arch = "xtensa", feature = "wifi-tcp"))]
 pub(crate) mod node_wifi {
     use embassy_executor::Spawner;
-    use embassy_net::tcp::TcpSocket;
+    use embassy_net::tcp::{State, TcpSocket};
     use embassy_net::{Config, Runner, StackResources};
     use embassy_time::{with_timeout, Duration, Timer};
     use esp_hal::peripherals::WIFI;
@@ -247,7 +262,17 @@ pub(crate) mod node_wifi {
 
     impl Socket for NetSocket {
         async fn accept(&mut self) -> Result<(), ()> {
-            self.0.accept(PORT).await.map_err(|_| ())?;
+            match self.0.state() {
+                State::Closed | State::Listen => self.0.accept(PORT).await.map_err(|_| ())?,
+                // A connection that came while nothing awaited it: keep it.
+                State::SynReceived | State::Established => {
+                    self.0.wait_write_ready().await;
+                    if self.0.state() != State::Established {
+                        return Err(());
+                    }
+                }
+                _ => return Err(()),
+            }
             self.0.set_timeout(Some(IDLE_TIMEOUT));
             self.0.set_keep_alive(Some(KEEP_ALIVE));
             Ok(())
@@ -498,6 +523,20 @@ mod tests {
         assert_eq!(now(l.send(b"to new")), Some(Ok(())));
         assert_eq!(l.sockets[1].sent, [b"to new".to_vec()]);
         assert!(l.sockets[0].sent.is_empty());
+    }
+
+    #[test]
+    fn a_connection_on_the_spare_is_served_when_the_open_one_closes() {
+        // The open connection closes; the spare already holds the PC's new one.
+        let a = Script::of([Accept(Ok(())), Read(Ok(Vec::new()))]);
+        let b = Script::of([Accept(Ok(())), Read(Ok(b"back".to_vec()))]);
+        let mut l = Listener::new(a, b);
+        // `first` polls the open connection first: its close wins.
+        assert_eq!(read(&mut l), Some(Err(())));
+        assert!(!l.connected());
+        assert_eq!(read(&mut l), Some(Ok(b"back".to_vec())));
+        assert!(l.connected());
+        assert_eq!(l.sockets[1].aborted, 0, "the spare's connection is kept");
     }
 
     #[test]

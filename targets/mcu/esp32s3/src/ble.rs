@@ -40,6 +40,10 @@ pub const TX: &str = "8b36d198-8771-47f6-91cc-7db14c7cb11f";
 pub const CHUNK_MAX: usize = 244;
 /// The fewest: the default ATT MTU of 23 less the ATT header.
 pub const CHUNK_MIN: usize = 20;
+/// A partial frame is dropped after this long without a write: ATT packets
+/// arrive whole and in order, a connection interval (7.5 ms to 4 s) or more
+/// apart, so the UART's 20 ms would drop a frame cut into several.
+pub const STREAM_GAP_MS: u32 = 4_000;
 /// Received bytes the link task has not read yet: two frames.
 pub const RX_BYTES: usize = 2 * MAX_UART_FRAME;
 /// Bytes of the reply being notified: the largest frame fits whole.
@@ -227,6 +231,7 @@ impl<T: SendLimit> BlePort<T> {
 impl<T: SendLimit> Stream for BlePort<T> {
     const KIND: Kind = Kind::Ble;
     const RECONNECT: Reconnect = Reconnect::Reenumerates;
+    const GAP_MS: u32 = STREAM_GAP_MS;
 
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, ()> {
         self.shared.read(buf).await

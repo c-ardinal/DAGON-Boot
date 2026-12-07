@@ -451,7 +451,7 @@ python samples/hardware-test/measure.py erase-time ... --node watch --probe <sel
 # the execution model's budgets per MCU from the records of those runs
 python samples/hardware-test/measure.py budgets ~/dagon-measure
 
-# the image checks of a boot against the boot time target, per node
+# the time the image checks of a boot take, per node
 python samples/hardware-test/measure.py boot-time ~/dagon-measure
 
 # a run stopped before it put a Cargo.toml back
@@ -473,14 +473,15 @@ python samples/hardware-test/measure.py selftest
   (`[dagon] path`): the feature goes into that clone's stage0 Cargo.toml.
 - `boot-time`: no hardware. From the records of `stage0-verify` and
   `decide-time` runs, each node's longest stage0 check of its boot core
-  and longest boot decision, their sum, and the verify policy that sum
-  allows: `V2` (the signature checked on every boot, as now) when the sum
-  is at most 100 ms, the design's target for a boot of a confirmed slot
-  without the listen window, else `V1 needed` (a confirmed slot checked by
-  its SHA-256 only). A blink code counts as its upper bound. The verdict
-  uses the unrounded sum (stage0's cycles over its clock where the record
-  has them); the table shows the values to 0.01 ms. A node that
-  lacks either record stays `undecided`.
+  and longest boot decision, and their sum: the node's boot check time.
+  Every boot checks the image it starts by its signature (V2); the
+  design's first target of 100 ms for a boot of a confirmed slot cannot be
+  kept even by the SHA-256 alone (V1: the verify step of a write takes
+  0.7 s to 1.3 s on the boards), so V2 stays and each node's measured sum
+  is its target. A blink code counts as its upper bound. The sum uses the
+  unrounded values (stage0's cycles over its clock where the record has
+  them); the table shows the values to 0.01 ms. A node that lacks either
+  record has no sum.
 - `listen-time`: the boot core with `listen-time` keeps the microseconds
   from its start to the end of the listen window in `DAGON_LISTEN_US` and
   stays there. PASS when it is at most the node's `listen_window_ms` + 10 ms

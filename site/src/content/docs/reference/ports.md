@@ -42,7 +42,6 @@ editUrl: false
 | `KeyStore` | 利用者が選択した格納先（環境変数、OSのキーストア、1Passwordなど）から署名のキーを受信 | host | `--key`または`DAGON_SIGNING_KEY`でパスを指定するキーファイル | untrusted (ホストは定義上信頼されます。検証の担当はデバイスです) | – |
 | `BuildRunner` | ノードのイメージのビルド | host | cargo | untrusted | – |
 | `Agent` | CLIとページがリクエストを委託する外部のエージェント | host | データ定義（エージェントの定義） | untrusted | – |
-| `Action` | ホストのイベントの後に実行するプログラムやリクエスト | host | データ定義（アクションの定義） | untrusted | – |
 
 ## ポートではない部品
 

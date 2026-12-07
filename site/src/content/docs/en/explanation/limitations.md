@@ -48,7 +48,7 @@ The hub and the boot:
 
 Parts the design no longer has that the code still declares:
 
-- In `dagon_events::PORTS`: the boot layer, the trust policy (`trusted only` and so on) and services columns, the `Action` port, the note that `Display` runs in the sandbox at boot, and the `BootRecord` and `Sandbox` records. The table of section 2.1 of [Lifecycle events and extensions](/en/explanation/lifecycle-events/) is generated from them.
+- In `dagon_events::PORTS`: the boot layer, the trust policy (`trusted only` and so on) and services columns, the note that `Display` runs in the sandbox at boot, and the `BootRecord` and `Sandbox` records. The table of section 2.1 of [Lifecycle events and extensions](/en/explanation/lifecycle-events/) is generated from them.
 - VERSION ids 0x07, 0x08, 0x09, 0x11 and 0x12 in `version_id::TABLE`. The table of section 5.4 equals it.
 - Boot-stage extensions: the `boot_extensions` machine (`boot.extension_overran`), `targets/boot-extension-template`, the manifest's `trusted`, `stack_bytes` and `ram_bytes`, and `dagon-extension`'s protection map generation and trusted-extension checks.
 - The MCU definitions' `[isolation]` and `[[peripheral]]`. The design's `root_protection` is a table of its own; the code keeps it as a field of `[isolation]` and moves it to its own table with the code change.
@@ -74,7 +74,6 @@ Values:
 Parts of the design the code lacks, in whole or in part:
 
 <!-- generated from dagon_events::PORTS: DAGON_BLESS=1 cargo test -p dagon-catalog --test docs -->
-- Ports with no trait in the code (where it is to go): `Action` (`dagon_host::Action`)
 - `BootRecord`: The firmware writes no boot record.
 - `Sandbox`: There is no sandbox at run time (Service ABI, Entry Gate, Operation Cancellation, Fault Unwind, Lockup Fuse, Reset Cleanup, SandboxArch). Definitions are checked and protection maps are generated.
 <!-- end of generated list -->

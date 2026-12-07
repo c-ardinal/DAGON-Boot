@@ -101,11 +101,12 @@ impl Shared {
 
     // The GATT server's side.
 
-    /// A central connected with an ATT MTU of `mtu`.
+    /// A central connected with an ATT MTU of `mtu`. A loss not yet read
+    /// (the last central disconnected with a partial frame) is kept: the
+    /// link drops that partial frame before the new central's bytes.
     pub fn connected(&self, mtu: u16) {
         self.rx.clear();
         self.tx.clear();
-        self.lost.store(false, Ordering::Release);
         self.chunk.store(chunk_len(mtu), Ordering::Release);
         self.new_peer.store(true, Ordering::Release);
         self.connected.store(true, Ordering::Release);
@@ -591,6 +592,19 @@ mod tests {
         assert!(!s.take_new_peer());
         s.received(b"next");
         assert_eq!(read(s), Some(Ok(b"next".to_vec())));
+    }
+
+    #[test]
+    fn a_reconnect_before_the_read_still_reports_the_loss() {
+        let s = shared();
+        s.connected(23);
+        s.received(b"part");
+        assert_eq!(read(s), Some(Ok(b"part".to_vec())));
+        s.disconnected();
+        s.connected(23);
+        s.received(b"hello");
+        assert_eq!(read(s), Some(Err(())), "the partial frame is dropped first");
+        assert_eq!(read(s), Some(Ok(b"hello".to_vec())));
     }
 
     #[test]

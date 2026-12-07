@@ -69,7 +69,7 @@ Values:
 - A 構成 holds at most `MAX_NODES`, 32 nodes. The base setup of the sample test that writes boards (`samples/hardware-test/hwt.toml`) has 3 nodes. Writes to 4 or more nodes are tested by a simulator test of 32 nodes (`one_write_reaches_every_node_of_a_topology_at_the_limit` in `dagon-host`) and by a board setup of 4 nodes (`hwt-fan.toml`).
 <!-- end of generated table -->
 - DAGON's own MCU definitions hold values marked `unverified`. `dagon release` and `dagon deploy` warn of each such value the firmware of a node in the release is built with (the interrupt masking budget and the erase times); `dagon release --checked-facts` refuses a release that still has one (RB-06).
-- The execution model's budgets ([section 11](/en/explanation/lifecycle-events/#11-execution-model)) are not set the way 11.3 says.
+- Of the execution model's budgets ([section 11](/en/explanation/lifecycle-events/#11-execution-model)), the RP2040's erase time is not set the way 11.3 says: the flash part of the Waveshare RP2040-Touch-LCD-1.28 is not identified, and the MCU definition's default (the largest of the candidate parts) is used. The STM32F401 and the M5StopWatch's ESP32-S3 have the values measured by the steps of 11.3 in their definitions' comments.
 
 Parts of the design the code lacks, in whole or in part:
 

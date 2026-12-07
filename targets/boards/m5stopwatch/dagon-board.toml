@@ -86,6 +86,11 @@ writable = ["sys_cmd"]
 # Characteristics": Sector Erase Time (4KB) tSE max 400 ms, over the part's
 # whole range (2.7 V to 3.6 V, -40 C to +85 C for the IQ grade, 9.2). DAGON
 # erases 4 KiB sectors only, so the block and chip erase times are not used.
+# Measured on the board by the steps of lifecycle-events 11.3
+# (samples/hardware-test/measure.py erase-time): the longest sector erase
+# 2.1 ms over 97 erases (within 400 ms); the RTC watchdog's longest gap
+# between kicks 677 ms, 3,323 ms left of the 4,000 ms period (twice 400 ms
+# is 800 ms); the link answers again 3 ms after the erase.
 [flash]
 part = "W25Q128JV"
 erase_regions = [

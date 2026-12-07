@@ -201,21 +201,17 @@ class Verdicts(unittest.TestCase):
                 dict(measurement="decide-time", node="watch", mcu="esp32s3", verdict="PASS", decide_us=9_000),
                 dict(measurement="decide-time", node="watch", mcu="esp32s3", verdict="FAIL", decide_us=0)]
         b = measure.boot_time(runs)
-        self.assertEqual((b["seg"]["total_ms"], b["seg"]["policy"]), (86.0, "V2"))
-        self.assertEqual((b["hub"]["total_ms"], b["hub"]["policy"]), (380.0, "V1 needed"))
-        self.assertEqual((b["watch"]["total_ms"], b["watch"]["policy"]), (None, "undecided"))
-        self.assertIn("| seg | stm32f401re | 31.0 | 55.0 | 86.0 | V2 |", measure.boot_time_table(b))
+        self.assertEqual(b["seg"]["total_ms"], 86.0)
+        self.assertEqual(b["hub"]["total_ms"], 380.0)
+        self.assertEqual(b["watch"]["total_ms"], None)
+        self.assertIn("| seg | stm32f401re | 31.0 | 55.0 | 86.0 |", measure.boot_time_table(b))
+        self.assertIn("| watch | esp32s3 | - | 9.0 | - |", measure.boot_time_table(b))
 
-    def test_boot_time_decides_on_the_unrounded_sum(self):
-        over = [dict(measurement="stage0-verify", node="n", mcu="rp2040", verdict="PASS",
+    def test_boot_time_sums_unrounded_values(self):
+        runs = [dict(measurement="stage0-verify", node="n", mcu="rp2040", verdict="PASS",
                      verify_cycles=3_101_000, clock_hz=100_000_000, verify_s=0.031),
                 dict(measurement="decide-time", node="n", mcu="rp2040", verdict="PASS", decide_us=69_010)]
-        b = measure.boot_time(over)["n"]
-        self.assertEqual(b["policy"], "V1 needed")
-        self.assertEqual(b["total_ms"], 100.02)
-        near = [dict(measurement="stage0-verify", node="n", mcu="rp2040", verdict="PASS", verify_s=0.031),
-                dict(measurement="decide-time", node="n", mcu="rp2040", verdict="PASS", decide_us=69_040)]
-        self.assertEqual(measure.boot_time(near)["n"]["policy"], "V1 needed")
+        self.assertEqual(measure.boot_time(runs)["n"]["total_ms"], 100.02)
 
     def test_masked(self):
         r = measure.masked_verdict(38, 12_000)

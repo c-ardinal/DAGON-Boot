@@ -134,6 +134,7 @@ dependencies = [
  "dagon-node",
  "dagon-port",
  "dagon-proto",
+ "embassy-sync",
 ]
 
 [[package]]

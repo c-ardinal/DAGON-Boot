@@ -22,7 +22,11 @@
 //! topology node tag; overrides the board crate's default).
 #![cfg_attr(not(test), no_std)]
 
+#[cfg(all(feature = "wifi-tcp", feature = "ble"))]
+compile_error!("wifi-tcp and ble are exclusive: one radio uplink per build");
+
 pub mod app_image;
+pub mod ble;
 pub mod board;
 pub mod framer;
 pub mod layout;
@@ -34,6 +38,7 @@ pub mod rwdt;
 pub mod serve;
 pub mod store;
 pub mod trial;
+pub mod wifi;
 
 #[cfg(all(target_arch = "xtensa", feature = "hal"))]
 pub mod boot;
@@ -95,13 +100,19 @@ pub const fn target_tag(board_default: &str) -> [u8; 16] {
     })
 }
 
-/// Agent identity; `mode` is `payload::mode::APP` or `AGENT`.
+/// Agent identity of a node that is not the coordinator; `mode` is
+/// `payload::mode::APP` or `AGENT`.
 pub fn config(mode: u8, target_tag: [u8; 16]) -> Config {
+    config_as(mode, target_tag, role::NODE)
+}
+
+/// [`config`] answering HELLO in `role` (`role::HUB` for the coordinator).
+pub fn config_as(mode: u8, target_tag: [u8; 16], role: u8) -> Config {
     Config {
         mcu_id: MCU_ID,
         port_kind: port_kind::VENDOR_STAGE2,
         target_tag,
-        role: role::NODE,
+        role,
         mode,
         max_payload: dagon_proto::max_payload::UART as u16,
         trial_attempts: TRIAL_ATTEMPTS,

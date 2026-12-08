@@ -271,9 +271,12 @@ fn coordinator_and_rom_rules_match_the_former_check_constants() {
     let rom = reg().mcu("stm32f401re").unwrap().rom_i2c.as_ref().unwrap();
     assert_eq!(rom.addr, 0x39);
     assert_eq!(rom.max_hz, 400_000);
-    for id in ["stm32f401re", "esp32s3"] {
-        assert!(reg().mcu(id).unwrap().coordinator.is_none());
-    }
+    assert!(reg().mcu("stm32f401re").unwrap().coordinator.is_none());
+    // The ESP32-S3 coordinates over its own uplinks alone: no PIO, no
+    // hw-uart0 link.
+    let c = reg().mcu("esp32s3").unwrap().coordinator.as_ref().unwrap();
+    assert_eq!((c.pio_state_machines, c.pio_uart_state_machines), (0, 0));
+    assert!(c.uart0_tx.is_empty() && c.uart0_rx.is_empty());
     for id in ["rp2040", "esp32s3"] {
         assert!(reg().mcu(id).unwrap().rom_i2c.is_none());
     }

@@ -12,6 +12,15 @@ name = "{{node}}"
 path = "src/main.rs"
 test = false
 
+[features]
+# The radio uplink: dagon gen lists wifi-tcp or ble here when the 構成
+# gives this node that uplink. wifi-tcp needs DAGON_WIFI_SSID at build time
+# (and DAGON_WIFI_PASSWORD for a WPA2 network; DAGON_TCP_PORT, default
+# 4280). The two are exclusive.
+default = [{{features}}]
+wifi-tcp = ["dagon-board-m5stopwatch/wifi-tcp"]
+ble = ["dagon-board-m5stopwatch/ble"]
+
 [dependencies]
 # DAGON board support (the package lines are rewritten by dagon gen).
 {{dep:dagon-board-m5stopwatch}}

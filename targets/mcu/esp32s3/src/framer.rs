@@ -48,9 +48,13 @@ impl FrameCutter {
     /// frame older than [`INTER_BYTE_TIMEOUT_MS`] is dropped first, and the
     /// search for the next SOF starts over.
     pub fn push_at(&mut self, byte: u8, now_ms: u32) -> Option<&[u8]> {
-        if self.reader.buffered() > self.done
-            && now_ms.wrapping_sub(self.last_ms) >= INTER_BYTE_TIMEOUT_MS
-        {
+        self.push_within(byte, now_ms, INTER_BYTE_TIMEOUT_MS)
+    }
+
+    /// [`FrameCutter::push_at`] with a limit of `gap_ms` instead of the
+    /// UART's (a stream that delivers in pieces, `links::Stream::GAP_MS`).
+    pub fn push_within(&mut self, byte: u8, now_ms: u32, gap_ms: u32) -> Option<&[u8]> {
+        if self.reader.buffered() > self.done && now_ms.wrapping_sub(self.last_ms) >= gap_ms {
             self.clear();
         }
         self.last_ms = now_ms;

@@ -21,6 +21,10 @@
 //!   watchdog; the slot store feeds it through a handle while it erases.
 //! - REBOOT: the reset follows the reply after the delay `allow_reboot_now`
 //!   asked for, the link task idle and feeding meanwhile.
+//! - With the `wifi-tcp` feature ([`start_wifi_tcp`]) a third uplink, one
+//!   TCP connection over Wi-Fi (`crate::wifi`), is served the same way; with
+//!   the `ble` feature ([`start_ble`]) the third is a GATT service
+//!   (`crate::ble`). One radio uplink per build.
 //! - UART and USB receivers drop a partial frame after 20 ms without a byte
 //!   (inclusive). Bytes of one read share its completion time; after a
 //!   synchronous section of 20 ms or more any partial frame is dropped, since
@@ -56,7 +60,7 @@ use dagon_node::hooks::{node_chain, published, run_start, Events, Taken};
 use dagon_port::{BootSelectV, Recovery, Reset, Watchdog};
 use dagon_proto::payload::SlotState;
 use embassy_executor::{SendSpawner, Spawner};
-use embassy_futures::select::{select3, Either3};
+use embassy_futures::select::{select4, Either4};
 use embassy_time::{Duration, Instant, Timer};
 use esp_bootloader_esp_idf::partitions::FlashStorage;
 use esp_hal::{
@@ -109,6 +113,9 @@ pub struct NodeConfig {
     /// HELLO mode: `payload::mode::APP` (ota_0/ota_1) or `AGENT` (factory).
     pub mode: u8,
     pub app: App,
+    /// HELLO role: `payload::role::NODE`, or `HUB` for the 構成's
+    /// coordinator ([`NodeConfig::hub`]).
+    pub role: u8,
 }
 
 impl NodeConfig {
@@ -117,6 +124,7 @@ impl NodeConfig {
         Self {
             mode: dagon_proto::payload::mode::APP,
             app,
+            role: dagon_proto::payload::role::NODE,
         }
     }
 
@@ -125,6 +133,20 @@ impl NodeConfig {
         Self {
             mode: dagon_proto::payload::mode::AGENT,
             app: App::new(always),
+            role: dagon_proto::payload::role::NODE,
+        }
+    }
+
+    /// Answers HELLO as the node connected to the PC (`role::HUB`) when
+    /// `hub`: the 構成's coordinator (wiring.rs `NODE.hub`).
+    pub const fn hub(self, hub: bool) -> Self {
+        Self {
+            role: if hub {
+                dagon_proto::payload::role::HUB
+            } else {
+                dagon_proto::payload::role::NODE
+            },
+            ..self
         }
     }
 }
@@ -183,14 +205,12 @@ pub fn plain_board(
 
 /// Milliseconds since boot, wrapping: the time base of [`Liveness`] deadlines
 /// (the one the watchdog checks them against).
-pub fn now_ms() -> u32 {
-    use dagon_events::Clock;
-    (EspClock.now_us() / 1000) as u32
-}
+pub use crate::sys::now_ms;
 
 /// What the link task starts with besides the peripherals.
 struct Start {
     mode: u8,
+    role: u8,
     confirm: Confirm,
     chain: NodeChain,
 }
@@ -202,11 +222,75 @@ struct Start {
 /// partition table does not match, the task stops and the watchdog resets
 /// the chip.
 pub fn start(
+    armed: WatchdogArmed,
+    p: NodePeripherals<'static>,
+    link_irq: FROM_CPU_INTR1<'static>,
+    cfg: NodeConfig,
+    liveness: &'static Liveness,
+) -> AppEvents {
+    start_links(armed, p, link_irq, cfg, liveness, Radio::default())
+}
+
+/// [`start`] with the wifi-tcp uplink besides the UART and USB ones: the
+/// station starts first, on the app's thread-mode executor
+/// (`wifi.station`); the TCP/IP stack then runs on the link executor. If
+/// the Wi-Fi driver does not start, the node serves its other links.
+#[cfg(feature = "wifi-tcp")]
+pub fn start_wifi_tcp(
+    armed: WatchdogArmed,
+    p: NodePeripherals<'static>,
+    link_irq: FROM_CPU_INTR1<'static>,
+    cfg: NodeConfig,
+    liveness: &'static Liveness,
+    wifi: WifiPeripherals,
+) -> AppEvents {
+    let radio = crate::wifi::node_wifi::start(wifi);
+    start_links(armed, p, link_irq, cfg, liveness, radio)
+}
+
+#[cfg(feature = "wifi-tcp")]
+pub use crate::wifi::node_wifi::WifiPeripherals;
+
+/// [`start`] with the ble uplink besides the UART and USB ones: the
+/// controller and the GATT server run on the app's thread-mode executor
+/// (`ble.station`), the link on the link executor. If the controller does
+/// not start, the node serves its other links.
+#[cfg(feature = "ble")]
+pub fn start_ble(
+    armed: WatchdogArmed,
+    p: NodePeripherals<'static>,
+    link_irq: FROM_CPU_INTR1<'static>,
+    cfg: NodeConfig,
+    liveness: &'static Liveness,
+    ble: BlePeripherals,
+) -> AppEvents {
+    let radio = crate::ble::start(ble);
+    start_links(armed, p, link_irq, cfg, liveness, radio)
+}
+
+#[cfg(feature = "ble")]
+pub use crate::ble::BlePeripherals;
+
+/// What the link task builds the radio uplink from, if any: the Wi-Fi
+/// station's interface, or the ble link itself.
+#[cfg(feature = "wifi-tcp")]
+type Radio = Option<crate::wifi::node_wifi::Radio>;
+#[cfg(feature = "ble")]
+type Radio = Option<crate::ble::Ble>;
+#[cfg(not(feature = "radio"))]
+type Radio = NoRadio;
+/// No radio: a build without a radio uplink.
+#[cfg(not(feature = "radio"))]
+#[derive(Default)]
+struct NoRadio;
+
+fn start_links(
     _armed: WatchdogArmed,
     mut p: NodePeripherals<'static>,
     link_irq: FROM_CPU_INTR1<'static>,
     cfg: NodeConfig,
     liveness: &'static Liveness,
+    radio: Radio,
 ) -> AppEvents {
     static EXECUTOR: StaticCell<InterruptExecutor<1>> = StaticCell::new();
     static EVENTS: StaticCell<Events> = StaticCell::new();
@@ -227,31 +311,88 @@ pub fn start(
     );
     let start = Start {
         mode: cfg.mode,
+        role: cfg.role,
         confirm: cfg.app.confirm,
         chain,
     };
     let spawner: SendSpawner = EXECUTOR
         .init(InterruptExecutor::new(link_irq))
         .start(LINK_PRIORITY);
-    spawner.spawn(bootstrap(p, start, liveness).expect("link bootstrap spawned once"));
+    spawner.spawn(bootstrap(p, start, liveness, radio).expect("link bootstrap spawned once"));
     events
 }
 
 /// Hands the link task its peripherals on the link executor itself: the
 /// link task holds non-`Send` state, so it is spawned from there.
 #[embassy_executor::task]
-async fn bootstrap(p: NodePeripherals<'static>, start: Start, liveness: &'static Liveness) {
+async fn bootstrap(
+    p: NodePeripherals<'static>,
+    start: Start,
+    liveness: &'static Liveness,
+    radio: Radio,
+) {
     // SAFETY: awaited inside an embassy task, so the context comes from the
     // embassy executor (the documented way to spawn on an InterruptExecutor).
     let spawner = unsafe { Spawner::for_current_executor() }.await;
-    spawner.spawn(link_task(p, start, liveness).expect("link task spawned once"));
+    let air = air_link(radio, &spawner);
+    spawner.spawn(link_task(p, start, liveness, air).expect("link task spawned once"));
     #[cfg(feature = "usb-reattach")]
     spawner.spawn(crate::usb_reattach::run().expect("re-attach spawned once"));
 }
 
+/// The radio uplink: the wifi-tcp link on its TCP/IP stack, which runs on
+/// `spawner` (the link executor), or the ble link; `None` without a radio.
+#[cfg(feature = "wifi-tcp")]
+fn air_link(radio: Radio, spawner: &Spawner) -> Air {
+    crate::wifi::node_wifi::link(radio?, spawner)
+}
+#[cfg(feature = "ble")]
+fn air_link(radio: Radio, _: &Spawner) -> Air {
+    radio
+}
+#[cfg(not(feature = "radio"))]
+fn air_link(_: Radio, _: &Spawner) -> Air {
+    NoAir
+}
+
+/// The radio uplink, if the build and the radio have one.
+#[cfg(feature = "wifi-tcp")]
+type Air = Option<crate::wifi::node_wifi::WifiTcp>;
+#[cfg(feature = "ble")]
+type Air = Option<crate::ble::Ble>;
+#[cfg(not(feature = "radio"))]
+type Air = NoAir;
+/// No radio uplink: a build without one.
+#[cfg(not(feature = "radio"))]
+struct NoAir;
+
+/// The next frame on the radio uplink; never, without one.
+#[cfg(feature = "radio")]
+async fn air_frame(air: &mut Air) -> Result<&[u8], links::LinkError> {
+    match air {
+        Some(l) => l.read_frame().await,
+        None => core::future::pending().await,
+    }
+}
+#[cfg(not(feature = "radio"))]
+async fn air_frame(_: &mut Air) -> Result<&[u8], links::LinkError> {
+    core::future::pending().await
+}
+
+/// The radio uplink's kind.
+#[cfg(feature = "wifi-tcp")]
+const AIR_KIND: Kind = Kind::WifiTcp;
+#[cfg(feature = "ble")]
+const AIR_KIND: Kind = Kind::Ble;
+
 #[embassy_executor::task]
-async fn link_task(p: NodePeripherals<'static>, start: Start, liveness: &'static Liveness) {
-    if let Some(link) = Link::new(p, start, liveness) {
+async fn link_task(
+    p: NodePeripherals<'static>,
+    start: Start,
+    liveness: &'static Liveness,
+    air: Air,
+) {
+    if let Some(link) = Link::new(p, start, liveness, air) {
         link.run().await;
     }
     // No link: the RTC WDT, already running, resets the chip.
@@ -338,10 +479,15 @@ impl rom::Steps for RomBoard {
 enum Via {
     Uart,
     Usb,
+    #[cfg(feature = "radio")]
+    Air,
 }
 
 /// The links the node is served over: the variants of [`Via`].
+#[cfg(not(feature = "radio"))]
 const LINKS: usize = 2;
+#[cfg(feature = "radio")]
+const LINKS: usize = 3;
 
 impl Via {
     /// The link kind's code in events.
@@ -349,11 +495,13 @@ impl Via {
         match self {
             Via::Uart => Kind::Uart.code(),
             Via::Usb => Kind::UsbCdc.code(),
+            #[cfg(feature = "radio")]
+            Via::Air => AIR_KIND.code(),
         }
     }
 }
 
-/// The link task: both uplinks (common [`DagonLink`]s), the agent and
+/// The link task: the uplinks (common [`DagonLink`]s), the agent and
 /// the trial watchdog.
 struct Link {
     agent: Node,
@@ -369,6 +517,7 @@ struct Link {
     session: dagon_conform::node::Session,
     uart: links::Uart,
     usb: links::UsbCdc,
+    air: Air,
     board: RomEntry<RomBoard>,
     lease: Lease,
 }
@@ -381,7 +530,12 @@ fn trying(store: &mut Store) -> bool {
 }
 
 impl Link {
-    fn new(p: NodePeripherals<'static>, start: Start, liveness: &'static Liveness) -> Option<Self> {
+    fn new(
+        p: NodePeripherals<'static>,
+        start: Start,
+        liveness: &'static Liveness,
+        air: Air,
+    ) -> Option<Self> {
         static STORAGE: StaticCell<RefCell<FlashStorage<'static>>> = StaticCell::new();
         static WDT: StaticCell<RefCell<Wdt>> = StaticCell::new();
         // Armed by `arm_watchdog`; not restarted here (a start feeds it).
@@ -409,7 +563,7 @@ impl Link {
         }
         publish_startup(&mut store);
         let mut agent = Node::with_links(
-            crate::config(start.mode, crate::target_tag(p.target_tag)),
+            crate::config_as(start.mode, crate::target_tag(p.target_tag), start.role),
             Ed25519Compact::new(crate::PUBKEY),
             store,
             start.chain,
@@ -455,6 +609,7 @@ impl Link {
             session: dagon_conform::node::Session::new(),
             uart,
             usb,
+            air,
             board,
             lease,
         })
@@ -464,17 +619,20 @@ impl Link {
         let mut req = [0u8; MAX_UART_FRAME];
         loop {
             self.wdt.borrow_mut().feed();
-            let ev = select3(
+            let ev = select4(
                 self.uart.read_frame(),
                 self.usb.read_frame(),
+                air_frame(&mut self.air),
                 Timer::after(FEED_PERIOD),
             )
             .await;
             // The transfer's idle deadline runs on its own link only.
             self.agent.tick(Instant::now().as_micros());
             let (n, via) = match ev {
-                Either3::First(Ok(f)) => (copy(&mut req, f), Via::Uart),
-                Either3::Second(Ok(f)) => (copy(&mut req, f), Via::Usb),
+                Either4::First(Ok(f)) => (copy(&mut req, f), Via::Uart),
+                Either4::Second(Ok(f)) => (copy(&mut req, f), Via::Usb),
+                #[cfg(feature = "radio")]
+                Either4::Third(Ok(f)) => (copy(&mut req, f), Via::Air),
                 _ => continue,
             };
             if self.serve(&req[..n], via).await >= INTER_BYTE_TIMEOUT_MS {
@@ -483,6 +641,10 @@ impl Link {
                 // that section.
                 self.uart.drop_partial();
                 self.usb.drop_partial();
+                #[cfg(feature = "radio")]
+                if let Some(t) = &mut self.air {
+                    t.drop_partial();
+                }
             }
         }
     }
@@ -494,6 +656,16 @@ impl Link {
         // Every request starts with a gated feed (execution model, section
         // 12, rule 4); on trial the trial watchdog feeds nothing.
         self.wdt.borrow_mut().feed();
+        // Another TCP connection or BLE central: another requester, whose
+        // session starts afresh (no HELLO, cached reply or transfer of the
+        // last one).
+        #[cfg(feature = "radio")]
+        if matches!(via, Via::Air)
+            && self.air.as_mut().is_some_and(|t| t.take_new_peer())
+            && core::mem::take(&mut self.up[via as usize])
+        {
+            self.agent.link_down_on(via as usize, via.code(), NO_ADDR);
+        }
         let start = now_ms();
         let up = &mut self.up[via as usize];
         if !*up {
@@ -510,6 +682,11 @@ impl Link {
             let sent = match via {
                 Via::Uart => self.uart.write_frame(&out[..n]).await,
                 Via::Usb => self.usb.write_frame(&out[..n]).await,
+                #[cfg(feature = "radio")]
+                Via::Air => match &mut self.air {
+                    Some(t) => t.write_frame(&out[..n]).await,
+                    None => Err(links::LinkError::Closed),
+                },
             }
             .is_ok();
             if !sent {

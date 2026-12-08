@@ -93,9 +93,17 @@ bauds = [115_200, 230_400, 460_800, 921_600]
 fast_ppm = 20_000
 slow_ppm = 20_000
 
-# Link kinds the firmware implements (src/links.rs LINK_KINDS).
+# Link kinds the firmware implements (src/links.rs LINK_KINDS). wifi-tcp
+# and ble run in a build with the package's feature of that name
+# (src/wifi.rs, src/ble.rs), which `dagon gen` turns on for a coordinator
+# whose uplink is one of them.
 [links]
-up = ["uart", "usb-cdc"]
+up = ["uart", "usb-cdc", "wifi-tcp", "ble"]
+
+# The chip may be the coordinator of a topology: the node the PC reaches
+# over one of its uplinks (over Wi-Fi, a wifi-tcp one). It relays to no
+# node (no downlinks above) and has no PIO, so every key is left out.
+[coordinator]
 
 # How the factory agent receives when the app does not answer: it waits the
 # design's 50 ms for STAY on its UART link. USB Serial/JTAG is enumerated

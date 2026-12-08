@@ -10,7 +10,9 @@ rustflags = [
 ]
 
 [unstable]
-build-std = ["core"]
+# alloc: the radio drivers of the wifi-tcp and ble uplinks allocate
+# (esp-radio).
+build-std = ["core", "alloc"]
 
 [env]
 # The folder `dagon gen` writes this node's MCU definition into

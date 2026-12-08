@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { MockTransport } from '../serial/mock.ts';
-import { failureOf, wasmReady, webSerial } from './connect.ts';
+import { failureOf, wasmReady, webBluetooth, webSerial } from './connect.ts';
 
 describe('mock transport', () => {
   test('writing before open fails', async () => {
@@ -51,5 +51,23 @@ describe('Web Serial', () => {
     expect(seen).toEqual(['connect']);
     await expect(ws.chooseAndOpen()).rejects.toThrow();
     expect(f.chooser()).toBe(1);
+  });
+});
+
+describe('Web Bluetooth', () => {
+  const failing = (name: string) => ({
+    requestDevice: async (): Promise<BluetoothDevice> => {
+      throw new DOMException('x', name);
+    },
+  });
+
+  test('without Web Bluetooth there is nothing to choose', async () => {
+    await expect(webBluetooth(undefined).chooseAndOpen()).rejects.toMatchObject({ failure: 'not-found' });
+  });
+
+  test('a chooser closed without a choice, a blocked one and a failed connection are told apart', async () => {
+    await expect(webBluetooth(failing('NotFoundError') as unknown as Bluetooth).chooseAndOpen()).rejects.toMatchObject({ failure: 'not-found' });
+    await expect(webBluetooth(failing('SecurityError') as unknown as Bluetooth).chooseAndOpen()).rejects.toMatchObject({ failure: 'denied' });
+    await expect(webBluetooth(failing('NetworkError') as unknown as Bluetooth).chooseAndOpen()).rejects.toMatchObject({ failure: 'busy' });
   });
 });

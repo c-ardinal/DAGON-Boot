@@ -18,7 +18,7 @@ dagon_mcu_common::link_requirements!("esp32s3", LINK_KINDS);
 #[cfg(all(target_arch = "xtensa", feature = "hal"))]
 pub use node_links::{Uart, UartPort, UsbCdc, UsbPort};
 
-use crate::framer::{FrameCutter, MAX_UART_FRAME};
+use crate::framer::{FrameCutter, INTER_BYTE_TIMEOUT_MS, MAX_UART_FRAME};
 
 /// A byte stream one of the node's uplinks runs over: the part of a link
 /// that is the chip's (the UART, the USB Serial/JTAG), below
@@ -27,6 +27,19 @@ use crate::framer::{FrameCutter, MAX_UART_FRAME};
 pub trait Stream {
     const KIND: Kind;
     const RECONNECT: Reconnect;
+    /// A partial frame is dropped after this long without a byte: the
+    /// UART's inter-byte limit on a byte line. A stream that delivers in
+    /// order and without loss in pieces of its own (TCP segments, BLE ATT
+    /// packets, which may arrive a connection interval or more apart) sets
+    /// a longer one, and a long synchronous section does not drop its
+    /// partial frame (its bytes wait in order in the stack).
+    const GAP_MS: u32 = INTER_BYTE_TIMEOUT_MS;
+    /// Whether another peer took the stream since the last call (a new TCP
+    /// connection, a BLE central that connected again): the next frame is
+    /// another requester's. A byte line never changes peer.
+    fn take_new_peer(&mut self) -> bool {
+        false
+    }
     /// Waits for at least one byte and returns how many it read; `Err`
     /// when bytes were lost (a FIFO overflow, a line error).
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, ()>;
@@ -43,13 +56,16 @@ struct Rx {
     len: usize,
     /// Completion time of the read that filled `buf`.
     t: u32,
+    /// The stream's [`Stream::GAP_MS`].
+    gap_ms: u32,
     frame: [u8; MAX_UART_FRAME],
 }
 
 impl Rx {
-    const fn new() -> Self {
+    const fn new(gap_ms: u32) -> Self {
         Rx {
             cut: FrameCutter::new(),
+            gap_ms,
             buf: [0; 64],
             at: 0,
             len: 0,
@@ -63,7 +79,7 @@ impl Rx {
         while self.at < self.len {
             let b = self.buf[self.at];
             self.at += 1;
-            if let Some(f) = self.cut.push_at(b, self.t) {
+            if let Some(f) = self.cut.push_within(b, self.t, self.gap_ms) {
                 let n = f.len();
                 self.frame[..n].copy_from_slice(f);
                 return Some(n);
@@ -105,25 +121,30 @@ impl<S: Stream> StreamLink<S> {
     pub fn over(stream: S, now_ms: fn() -> u32) -> Self {
         StreamLink {
             stream,
-            rx: Rx::new(),
+            rx: Rx::new(S::GAP_MS),
             now_ms,
         }
     }
 
     /// Drops a partial frame (after a synchronous section of 20 ms or
     /// more, its gaps are unknown).
+    /// [`Stream::take_new_peer`] of the stream below.
+    pub fn take_new_peer(&mut self) -> bool {
+        self.stream.take_new_peer()
+    }
+
     pub fn drop_partial(&mut self) {
-        self.rx.cut.drop_partial();
+        if S::GAP_MS <= INTER_BYTE_TIMEOUT_MS {
+            self.rx.cut.drop_partial();
+        }
     }
 }
 
 impl<S: Stream> Link for StreamLink<S> {
     /// The UART's limit on every stream, not `max_payload::USB` on the USB
-    /// one: both share this receive path (frames up to `MAX_UART_FRAME`).
-    /// Only a coordinator's usb-cdc carries `max_payload::USB` (dagon-host's
-    /// serial Transport); the ESP32-S3 cannot be the coordinator (no
-    /// `[coordinator]` in its definition), so nothing sends it frames that
-    /// large.
+    /// one: all share this receive path (frames up to `MAX_UART_FRAME`). The
+    /// node announces it in HELLO (`config_as`), so a host never sends it
+    /// larger frames, even when the ESP32-S3 is the coordinator.
     fn max_payload(&self) -> usize {
         dagon_proto::max_payload::UART
     }
@@ -164,7 +185,7 @@ mod node_links {
     use esp_hal::Async;
 
     use super::{Kind, Reconnect, Stream, StreamLink};
-    use crate::node::now_ms;
+    use crate::sys::now_ms;
 
     /// Give up on a reply after this long (USB: host stopped reading; the
     /// largest UART frame takes about 90 ms).
@@ -389,6 +410,51 @@ mod tests {
             (Ok(a2.to_vec()), INTER_BYTE_TIMEOUT_MS)
         ]);
         assert_eq!(next(&mut l), a);
+    }
+
+    /// [`Script`] as a stream that delivers in pieces (TCP, BLE): a longer gap.
+    struct Pieces(Script);
+
+    impl Stream for Pieces {
+        const KIND: Kind = Kind::Ble;
+        const RECONNECT: Reconnect = Reconnect::Reenumerates;
+        const GAP_MS: u32 = 4_000;
+
+        async fn read(&mut self, buf: &mut [u8]) -> Result<usize, ()> {
+            self.0.read(buf).await
+        }
+
+        async fn send(&mut self, frame: &[u8]) -> Result<(), ()> {
+            self.0.send(frame).await
+        }
+    }
+
+    #[test]
+    fn a_stream_of_pieces_keeps_a_partial_frame_for_its_own_gap() {
+        static CLOCK: AtomicU32 = AtomicU32::new(0);
+        let a = frame(1, &[5; 30]);
+        let (a1, a2) = a.split_at(12);
+        let mut l = StreamLink::over(
+            Pieces(Script {
+                reads: VecDeque::from([(Ok(a1.to_vec()), 1)]),
+                clock: &CLOCK,
+                sent: Vec::new(),
+                closed: false,
+            }),
+            || CLOCK.load(Ordering::Relaxed),
+        );
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(pin!(l.read_frame()).poll(&mut cx).is_pending());
+        // A long synchronous section does not drop it: its bytes wait in order.
+        l.drop_partial();
+        // A piece 30 ms later (past the UART's 20 ms) completes the frame.
+        l.stream.0.reads.push_back((Ok(a2.to_vec()), 31));
+        assert_eq!(block_on(l.read_frame()).unwrap(), &a[..]);
+        // After its own gap the partial frame is dropped.
+        l.stream.0.reads.push_back((Ok(a1.to_vec()), 100));
+        let b = frame(2, b"next");
+        l.stream.0.reads.push_back((Ok(b.clone()), 100 + 4_000));
+        assert_eq!(block_on(l.read_frame()).unwrap(), &b[..]);
     }
 
     #[test]

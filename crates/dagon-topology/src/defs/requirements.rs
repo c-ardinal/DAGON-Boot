@@ -221,7 +221,7 @@ pub const MCU: &[Requirement<McuCheck>] = &[
             "coordinator.uart0_tx[]",
             "coordinator.uart0_rx[]",
         ],
-        rule: "1 <= pio_uart_state_machines <= pio_state_machines; UART0 pins below gpio_count (when numbered)",
+        rule: "no PIO (both 0) or 1 <= pio_uart_state_machines <= pio_state_machines; UART0 pins below gpio_count (when numbered)",
         check: coordinator,
     },
     Requirement {
@@ -810,9 +810,11 @@ fn coordinator(m: &McuDef) -> Result<(), String> {
     let Some(c) = &m.coordinator else {
         return Ok(());
     };
+    let no_pio = c.pio_state_machines == 0 && c.pio_uart_state_machines == 0;
     fail(
-        c.pio_uart_state_machines == 0 || c.pio_uart_state_machines > c.pio_state_machines,
-        || "pio_uart_state_machines must be 1..=pio_state_machines".into(),
+        !no_pio
+            && (c.pio_uart_state_machines == 0 || c.pio_uart_state_machines > c.pio_state_machines),
+        || "pio_uart_state_machines must be 1..=pio_state_machines (both 0 without a PIO)".into(),
     )?;
     let bad = c
         .uart0_tx

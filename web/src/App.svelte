@@ -12,6 +12,7 @@
   import { agentMock } from './app/agentMock.ts';
   import { Define } from './app/define/define.svelte.ts';
   import { Cli } from './app/define/cli.svelte.ts';
+  import { isCoordinator, LinkKind } from './app/define/model.ts';
   import { DEMO_SITE } from './app/site.ts';
   import { AgentLink } from './app/console/agentLink.svelte.ts';
   import { BuildFlow } from './app/console/buildFlow.svelte.ts';
@@ -77,7 +78,9 @@
   /** The 定義 document: the project's 構成 as edited (its YAML is the one source of truth). */
   const d = new Define();
   const mcuOf = (id: string) => d.doc.topo.nodes.find((n) => n.id === id)?.mcu ?? '';
-  const port = new HubPort({ serial, stand, cli, mcuOf });
+  /** The 構成's coordinator is reached over ble: the page connects with Web Bluetooth. */
+  const bleHub = () => d.doc.topo.nodes.some((n) => isCoordinator(n) && n.uplink?.kind === LinkKind.Ble);
+  const port = new HubPort({ serial, bluetooth: navigator.bluetooth, bleHub, stand, cli, mcuOf });
   const op = port.op;
   const demoStandIn = import.meta.env.DEV && params.has('demo');
   /** The node connected to the PC and the other nodes are simulated: the demo page's own simulator. */

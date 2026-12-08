@@ -529,7 +529,23 @@ fn render(
         .replace("{{node}}", &n.id)
         .replace("{{tag}}", &tag)
         .replace("{{uplink}}", &hops.0)
-        .replace("{{downlinks}}", &hops.1))
+        .replace("{{downlinks}}", &hops.1)
+        .replace("{{features}}", &features(n)))
+}
+
+/// `{{features}}` of node `n`: the node crate's default features, as the
+/// items of a TOML array. The radio uplink's feature (`"wifi-tcp"`,
+/// `"ble"`) for a coordinator whose uplink is one (its MCU package runs
+/// that link only in a build with the feature); empty otherwise.
+pub fn features(n: &Node) -> String {
+    if n.role != Role::Coordinator {
+        return String::new();
+    }
+    match Topology::uplink(n).kind {
+        LinkKind::WifiTcp => "\"wifi-tcp\"".into(),
+        LinkKind::Ble => "\"ble\"".into(),
+        _ => String::new(),
+    }
 }
 
 /// Whether a dependency is a DAGON board or MCU package, by its effective

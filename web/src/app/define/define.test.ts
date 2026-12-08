@@ -225,18 +225,20 @@ describe('define session', () => {
 
   test('a coordinator whose MCU cannot be one is V-25, with its own name and fix sentence', () => {
     const d = new Define();
-    const espHub = SAMPLE_YAML.replace(
+    const f401Hub = SAMPLE_YAML.replace(
       '    mcu: rp2040\n    board: waveshare-rp2040-touch-lcd-1.28\n    role: coordinator\n    port: self-boot\n    flash_map: rp2040-4m',
-      '    mcu: esp32s3\n    role: coordinator\n    port: vendor-stage2',
+      '    mcu: stm32f401re\n    role: coordinator\n    port: self-boot',
     );
-    expect(d.importYaml(espHub)).toBe(true);
+    expect(d.importYaml(f401Hub)).toBe(true);
     const p = d.problems.find((x) => x.rule === 'V-25')!;
     expect([p.short, p.sentence]).toEqual(['コーディネータに不適合のマイコン', 'hubの代替として、コーディネータに適合するマイコンのノードをコーディネータにしてください。']);
   });
 
   test('by MCU, only an MCU whose definition has [coordinator] becomes the coordinator', () => {
-    expect(placeMcu(emptyDoc(), 'esp32s3').doc.topo.nodes[0].role).toBe('node');
+    expect(placeMcu(emptyDoc(), 'stm32f401re').doc.topo.nodes[0].role).toBe('node');
     expect(placeMcu(emptyDoc(), 'rp2040').doc.topo.nodes[0].role).toBe('coordinator');
+    // The ESP32-S3 coordinates over its own uplinks (wifi-tcp among them).
+    expect(placeMcu(emptyDoc(), 'esp32s3').doc.topo.nodes[0].role).toBe('coordinator');
   });
 
   test('a CAN link bundle says its kind, not 「0本」', () => {

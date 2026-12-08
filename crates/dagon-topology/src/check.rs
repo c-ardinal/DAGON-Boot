@@ -817,9 +817,12 @@ impl<'a> Ctx<'a> {
                     }
                 }
                 if l.iface == Some(UartIface::HwUart0) {
+                    // An MCU whose definition lists no UART0 pins (none for
+                    // a hw-uart0 link it coordinates) leaves its pins to V-07.
                     let uart0 = node
                         .and_then(|n| self.reg.mcu(&n.mcu))
-                        .and_then(|m| m.coordinator.as_ref());
+                        .and_then(|m| m.coordinator.as_ref())
+                        .filter(|c| !c.uart0_tx.is_empty() || !c.uart0_rx.is_empty());
                     if let (Some(c), Some(u)) = (uart0, e.pins) {
                         if !c.uart0_tx.contains(&u.tx) || !c.uart0_rx.contains(&u.rx) {
                             let msg = format!("GPIO{}/{} is not a UART0 TX/RX pair", u.tx, u.rx);
@@ -924,7 +927,13 @@ impl<'a> Ctx<'a> {
     fn v10_every_node(&mut self) {
         let first = self.coordinator().map(|c| c.id.as_str());
         for n in self.t.nodes.iter().filter(|n| Some(n.id.as_str()) != first) {
-            let Some(c) = self.reg.mcu(&n.mcu).and_then(|m| m.coordinator.as_ref()) else {
+            // An MCU without a PIO runs no PIO UART: its ends are its own UARTs.
+            let Some(c) = self
+                .reg
+                .mcu(&n.mcu)
+                .and_then(|m| m.coordinator.as_ref())
+                .filter(|c| c.pio_state_machines > 0)
+            else {
                 continue;
             };
             let pio_links = self

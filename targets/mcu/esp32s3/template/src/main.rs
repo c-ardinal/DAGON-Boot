@@ -33,9 +33,21 @@ const DOWNLINKS: &[Kind] = &[{{downlinks}}];
 const _: () = links::require_uplink(UPLINK);
 const _: () = links::require_downlinks(DOWNLINKS);
 
-/// The bit rate of this node's UART link, from the 構成 (wiring.rs).
+const _: () = assert!(
+    !matches!(UPLINK, Kind::WifiTcp) || cfg!(feature = "wifi-tcp"),
+    "the wifi-tcp uplink needs the crate's wifi-tcp feature (dagon gen lists it in Cargo.toml)"
+);
+const _: () = assert!(
+    !matches!(UPLINK, Kind::Ble) || cfg!(feature = "ble"),
+    "the ble uplink needs the crate's ble feature (dagon gen lists it in Cargo.toml)"
+);
+
+/// The bit rate of this node's UART link, from the 構成 (wiring.rs). The
+/// coordinator's UART, which no link of the 構成 names, runs at the 構成's
+/// default bit rate (115,200).
 const LINK_BAUD: u32 = match wiring::NODE.link {
     wiring::Link::Uart { baud } => baud,
+    wiring::Link::Hub => 115_200,
     _ => panic!("this start-up serves a UART link to the node nearer the PC"),
 };
 
@@ -65,12 +77,40 @@ async fn main(spawner: Spawner) {
         board: node::plain_board(&ERASE_REGIONS),
         board_extension: None,
     };
+    #[cfg(not(any(feature = "wifi-tcp", feature = "ble")))]
     node::start(
         armed,
         dagon,
         p.FROM_CPU_INTR1,
-        NodeConfig::app(app::dagon()),
+        NodeConfig::app(app::dagon()).hub(wiring::NODE.hub),
         &LIVENESS,
+    );
+    // The wifi-tcp uplink too: the Wi-Fi station runs on this executor.
+    #[cfg(feature = "wifi-tcp")]
+    node::start_wifi_tcp(
+        armed,
+        dagon,
+        p.FROM_CPU_INTR1,
+        NodeConfig::app(app::dagon()).hub(wiring::NODE.hub),
+        &LIVENESS,
+        node::WifiPeripherals {
+            wifi: p.WIFI,
+            station: spawner,
+        },
+    );
+    // The ble uplink too: the controller and the GATT server run on this
+    // executor.
+    #[cfg(feature = "ble")]
+    node::start_ble(
+        armed,
+        dagon,
+        p.FROM_CPU_INTR1,
+        NodeConfig::app(app::dagon()).hub(wiring::NODE.hub),
+        &LIVENESS,
+        node::BlePeripherals {
+            bt: p.BT,
+            station: spawner,
+        },
     );
     app::start(spawner, &LIVENESS);
 }

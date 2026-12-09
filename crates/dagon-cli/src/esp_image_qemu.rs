@@ -40,6 +40,9 @@ const APP: (u32, u32) = (0x71_0000, 0x11_0000);
 const CORE_LOG: u32 = 0x71_4000;
 const APP_LOG: u32 = 0x71_8000;
 const PAGE: usize = 0x1_0000;
+/// Internal SRAM on the instruction bus an app may load into (the MCU
+/// package's `app_image::IRAM`): where the test app's entry point must lie.
+const IRAM: std::ops::Range<u32> = 0x4037_0000..0x403C_B700;
 
 /// What the test boot core and app say.
 const ASKS: &str = "core: asks for the app";
@@ -194,6 +197,16 @@ impl Node {
         let stage0 = build_image(&env_file(stage0_elf), s3(), "16mb").unwrap();
         let core = build_image(&env_file(core_elf), s3(), "16mb").unwrap();
         let app = app_image(&env_file("DAGON_QEMU_APP_ELF"));
+        let entry = word(&app, 4).unwrap();
+        // The emulator models no cache, so a test app entered on the flash
+        // also runs there; the hardware takes its first instruction from
+        // an instruction cache no one has set up yet (#162).
+        assert!(
+            IRAM.contains(&entry),
+            "DAGON_QEMU_APP_ELF enters at {entry:#010x}, not in IRAM: rebuild \
+             the stage0-qemu test images (their app enters in IRAM and sets \
+             the caches up before it runs from flash)"
+        );
         Node {
             core_hdr: header(image_kind::BOOTCORE, CORE.1, &core, ""),
             app_hdr: header(image_kind::APP, APP.1, &app, TAG),

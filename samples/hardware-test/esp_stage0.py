@@ -185,7 +185,10 @@ def cargo_steps(app_image, images):
     return [
         (stage0, ["cargo", "build", "--release", "--locked", "--features", "qemu-layout,measure",
                   "--target-dir", "target/measure"], env),
-        (tests, ["cargo", "build", "--release", "--locked"], env),
+        # The ELF paths above are under each package's own target folder: a
+        # CARGO_TARGET_DIR in the environment would build elsewhere and leave
+        # an old ELF to be read (#162).
+        (tests, ["cargo", "build", "--release", "--locked", "--target-dir", "target"], env),
         (ROOT, ["cargo", "test", "-p", "dagon-cli", "--locked", "--bin", "dagon", "--",
                 "--ignored", "--exact", "esp_image::qemu::esp32s3_stage0_hardware_images"], write),
     ]

@@ -109,6 +109,14 @@ class Commands(unittest.TestCase):
         self.assertIn("measure", env["DAGON_STAGE0_ELF"])
         self.assertTrue(env["DAGON_STAGE0_HW_APP"].endswith("app.bin"))
 
+    def test_each_firmware_build_names_the_target_folder_its_elf_is_read_from(self):
+        steps = e.cargo_steps(None, Path("images"))
+        elf = steps[2][2]
+        for cwd, cmd, _ in steps[:2]:
+            out = Path(cwd) / cmd[cmd.index("--target-dir") + 1]
+            self.assertTrue(any(Path(v).is_relative_to(out) for v in elf.values()
+                                if v.startswith(str(cwd))), cmd)
+
     def test_a_run_backs_up_first_and_ends_with_the_backup(self):
         with tempfile.TemporaryDirectory() as d:
             images = Path(d) / "images"

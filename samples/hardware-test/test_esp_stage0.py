@@ -35,6 +35,12 @@ measure-1: store 00000000 00000000 00000000 00000000
 app: running from flash
 """.splitlines()
 
+def image(entry):
+    """A flash image holding only the test app's header, entered at `entry`."""
+    head = bytes([0xE9, 4, 2, 0x4F]) + entry.to_bytes(4, "little")
+    return b"\xff" * e.APP_BODY + head
+
+
 BAD = """\
 core: started, cell 00000000 00000000
 core: asks for the app
@@ -108,7 +114,7 @@ class Commands(unittest.TestCase):
             images = Path(d) / "images"
             images.mkdir()
             for n in ("good.bin", "bad-signature.bin"):
-                (images / n).write_bytes(b"\xff")
+                (images / n).write_bytes(image(0x4038_0000))
             (images / "stage0.bin").write_bytes(b"\0" * 25_392)
             ran = []
 
@@ -132,7 +138,7 @@ class Commands(unittest.TestCase):
             images = Path(d) / "images"
             images.mkdir()
             for n in ("good.bin", "bad-signature.bin"):
-                (images / n).write_bytes(b"\xff")
+                (images / n).write_bytes(image(0x4038_0000))
             (images / "stage0.bin").write_bytes(b"\0" * 25_392)
             ran = []
 
@@ -149,14 +155,41 @@ class Commands(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertEqual(ran[-1], "write-bin " + str(Path(d).resolve() / "backup.bin"))
 
+    def test_a_test_app_entered_on_the_flash_is_refused_before_any_write(self):
+        with tempfile.TemporaryDirectory() as d:
+            images = Path(d) / "images"
+            images.mkdir()
+            for n in ("good.bin", "bad-signature.bin"):
+                (images / n).write_bytes(image(0x4201_0020))
+            (images / "stage0.bin").write_bytes(b"\0" * 25_392)
+            ran = []
+            a = SimpleNamespace(out=d, port="COM7", manual_reset=False, listen_seconds=0, app_seconds=0)
+            with self.assertRaises(SystemExit) as stop:
+                e.measure(a, run=lambda cmd, **k: ran.append(cmd), hear=lambda *x, **k: [])
+            self.assertIn("0x42010020", str(stop.exception))
+            self.assertEqual(ran, [])
+
+    def test_prepare_refuses_images_from_an_old_test_app(self):
+        with tempfile.TemporaryDirectory() as d:
+            def run(cmd, cwd=None, env=None):
+                if "DAGON_STAGE0_HW_OUT" in env:
+                    (Path(env["DAGON_STAGE0_HW_OUT"]) / "good.bin").write_bytes(image(0x4201_0020))
+
+            with self.assertRaises(SystemExit):
+                e.prepare(SimpleNamespace(out=d, app_image=None), run=run)
+
     def test_a_relative_output_folder_is_given_to_the_image_build_whole(self):
         with tempfile.TemporaryDirectory() as d:
             seen = []
             here = Path.cwd()
             try:
                 os.chdir(d)
-                e.prepare(SimpleNamespace(out="rel", app_image=None),
-                          run=lambda cmd, cwd=None, env=None: seen.append(env))
+                def run(cmd, cwd=None, env=None):
+                    seen.append(env)
+                    if "DAGON_STAGE0_HW_OUT" in env:
+                        (Path(env["DAGON_STAGE0_HW_OUT"]) / "good.bin").write_bytes(image(0x4038_0000))
+
+                e.prepare(SimpleNamespace(out="rel", app_image=None), run=run)
             finally:
                 os.chdir(here)
             out = Path(seen[-1]["DAGON_STAGE0_HW_OUT"])

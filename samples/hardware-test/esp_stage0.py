@@ -49,6 +49,13 @@ TRIAL_WDT_MS = 4_000
 # hash time a full slot takes.
 FULL_BODY = 0x30_0000
 
+# The test app's body in the images (stage0's emulator layout, APP slot A)
+# and the internal SRAM on the instruction bus its entry point must lie in
+# (dagon_mcu_esp32s3::app_image::IRAM): an app entered on the flash runs
+# in the emulator, which models no cache, but stops on the hardware (#162).
+APP_BODY = 0x11_0000
+IRAM = range(0x4037_0000, 0x403C_B700)
+
 APP_RUNS = "app: running from flash"
 REFUSED = "core: recovery mode, refusal 2"
 
@@ -206,9 +213,32 @@ def prepare(a, run=run_cmd):
         old.unlink()
     for cwd, cmd, env in cargo_steps(a.app_image, images):
         run(cmd, cwd=cwd, env=env)
+    check_test_app(images)
     names = sorted(p.name for p in images.glob("*.bin"))
     print(f"images in {images}: {', '.join(names)}")
     return 0
+
+
+def app_entry(image):
+    """The entry point in the ESP image header of the app in `image`."""
+    with open(image, "rb") as f:
+        f.seek(APP_BODY)
+        head = f.read(8)
+    if len(head) < 8 or head[0] != 0xE9:
+        raise SystemExit(f"{image}: no ESP app image at {APP_BODY:#x}")
+    return int.from_bytes(head[4:8], "little")
+
+
+def check_test_app(images):
+    """The test app's entry point, refused outside IRAM (an image from an
+    old test app build): it is run before anything is written."""
+    entry = app_entry(images / "good.bin")
+    if entry not in IRAM:
+        raise SystemExit(
+            f"the test app in {images / 'good.bin'} enters at {entry:#010x}, not in IRAM: "
+            "its build is out of date, run `prepare` again")
+    print(f"test app entry {entry:#010x} (IRAM)")
+    return entry
 
 
 def open_serial(port, seconds=5.0):
@@ -284,7 +314,8 @@ def measure(a, run=run_cmd, hear=listen):
         raise SystemExit(f"no images in {images}: run `prepare` first")
     stamp = out / dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     stamp.mkdir(parents=True)
-    result = {"stage0_bytes": (images / "stage0.bin").stat().st_size, "boots": {}}
+    result = {"stage0_bytes": (images / "stage0.bin").stat().st_size,
+              "app_entry": hex(check_test_app(images)), "boots": {}}
     boots = result["boots"]
     saved = backup(a, run)
     wrote = False

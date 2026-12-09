@@ -627,6 +627,12 @@ connected by its USB connector alone; nothing else is wired.
   app runs under the confirmed watchdog period (4 s): an app that does not
   feed the RTC watchdog is reset after it.
 - At the end the backup is written back, also on a failure or Ctrl-C.
+- `prepare` and `run` refuse images whose test app enters outside IRAM
+  (an image from an old test app build): the emulator models no cache, so
+  such an app runs there, but on the board its first instruction comes
+  through an instruction cache nothing has set up yet (#162). `run`
+  checks before it writes anything and records the entry point in
+  `result.json` (`app_entry`).
 
 PASS when stage0 is at most 30 KiB, the test app starts with its start
 within the trial watchdog period (4 s) and the app with a broken

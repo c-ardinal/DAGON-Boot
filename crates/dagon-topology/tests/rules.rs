@@ -314,6 +314,41 @@ fn v12_tier_fits_control() {
     );
 }
 
+/// `rom-coop` on a self-boot node: its MCU's ROM serial loader rewrites
+/// the boot core where the port has DAGON's own stage0 (the ESP32-S3's
+/// `self-boot` profile); without one the tier is refused.
+#[test]
+fn v12_rom_coop_on_a_self_boot_node_needs_a_serial_rom_boot_core() {
+    use dagon_topology::defs::Source;
+    let watch = |yaml: &str| {
+        let i = yaml.find("  - id: watch").unwrap();
+        let end = yaml[i..].find("    port: ").unwrap() + i;
+        let line_end = yaml[end..].find('\n').unwrap() + end;
+        format!("{}    port: self-boot{}", &yaml[..end], &yaml[line_end..])
+    };
+    let yaml = watch(DEMO);
+    let dir = std::env::temp_dir().join(format!("dagon-v12-self-boot-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let toml = dir.join("dagon.toml");
+    std::fs::write(
+        &toml,
+        "format = 1\n[mcu_override.esp32s3]\nport = \"self-boot\"\n",
+    )
+    .unwrap();
+    let reg = Registry::load(&[Source::Project(&toml)]).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let rules = |reg: &Registry, yaml: &str| -> BTreeSet<&'static str> {
+        check_str_with(reg, yaml).errors().map(|i| i.rule).collect()
+    };
+    assert!(
+        !rules(&reg, &yaml).contains("V-12"),
+        "{:?}",
+        check_str_with(&reg, &yaml).issues
+    );
+    // The built-in definition runs the 2nd stage and keeps its agent.
+    assert!(rules(Registry::builtin(), &yaml).contains("V-12"));
+}
+
 #[test]
 fn v13_rom_pins() {
     assert_fires(

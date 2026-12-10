@@ -483,7 +483,8 @@ pub struct RecoverArgs {
     /// Node id in the topology
     #[arg(long, value_name = "ID")]
     pub node: String,
-    /// Signed recovery agent image of the node
+    /// Signed recovery agent image of the node (on a self-boot port: its
+    /// boot core, signed for slot A)
     #[arg(long, value_name = "IMG")]
     pub agent: String,
     #[arg(long, value_name = "NAME", help = HUB_PORT)]

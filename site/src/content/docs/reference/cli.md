@@ -590,7 +590,7 @@ Options:
           Node id in the topology
 
       --agent <IMG>
-          Signed recovery agent image of the node
+          Signed recovery agent image of the node (on a self-boot port: its boot core, signed for slot A)
 
       --port <NAME>
           Serial port of the hub, or tcp://HOST:PORT for a hub whose uplink is wifi-tcp or ethernet [default: the USB device c0de:cafe or named "DAGON hub"]

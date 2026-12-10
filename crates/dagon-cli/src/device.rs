@@ -471,8 +471,9 @@ pub fn rollback(a: &RollbackArgs) -> Res {
 }
 
 /// `dagon recover`: rewrites a node's recovery agent through its ROM
-/// serial loader ([`Host::rewrite_agent`]). A node that does not answer is
-/// waited for while a person brings it into its loader.
+/// serial loader ([`Host::rewrite_agent`]); on a port with DAGON's own
+/// stage0, its boot core in slot A and the boot core log. A node that does
+/// not answer is waited for while a person brings it into its loader.
 pub fn recover(a: &RecoverArgs) -> Res {
     use dagon_host::serial_rom::MANUAL_SYNC_MS;
     let node = a.node.as_str();
@@ -482,19 +483,26 @@ pub fn recover(a: &RecoverArgs) -> Res {
     let i = t.nodes.iter().position(|n| n.id == node);
     let i = i.ok_or_else(|| format!("no updatable node '{node}' in the topology"))?;
     let n = &t.nodes[i];
-    if !reg.mcu(&n.mcu).is_some_and(|m| m.has_serial_rom()) {
+    let Some(m) = reg.mcu(&n.mcu).filter(|m| m.has_serial_rom()) else {
         return Err(format!(
             "{node}: the MCU definition '{}' names no ROM serial loader",
             n.mcu
         ));
-    }
+    };
+    // What is rewritten, as the listing and the last line say it.
+    let (what, done) = match m.serial_rom_image() {
+        Some((dagon_topology::defs::ImageKind::Bootcore, _)) => {
+            ("boot core (slot A) and its state log are", "boot core")
+        }
+        _ => ("recovery agent is", "recovery agent"),
+    };
     let bin = topology_bin(&reg, &t)?;
     let maps = dagon_host::serial_rom::serial_rom_maps(&reg);
     let key = pubkey(a.pubkey.as_deref(), a.key.as_deref(), &cfg)?;
     let agent = read_file(Path::new(&a.agent))?;
     let listing = format!(
-        "{node}: its recovery agent is erased and rewritten with {} through the ROM serial \
-         loader; keep the node powered until it restarts\n",
+        "{node}: its {what} erased and rewritten with {} through the ROM serial loader; \
+         keep the node powered until it restarts\n",
         a.agent
     );
     if !a.yes && !crate::prompt::confirm(&listing, &mut std::io::stdin().lock()) {
@@ -530,7 +538,7 @@ pub fn recover(a: &RecoverArgs) -> Res {
         r => r,
     }
     .map_err(|e| format!("recover {node}: {e:?}"))?;
-    println!("{node}: recovery agent {v} written, the node answers again");
+    println!("{node}: {done} {v} written, the node answers again");
     Ok(())
 }
 

@@ -11,7 +11,7 @@
 use crate::links::{self, Dir};
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::defs::{BoardDef, Coordinator, McuDef, PortKind, Registry};
+use crate::defs::{BoardDef, Coordinator, ImageKind, McuDef, PortKind, Registry};
 use crate::report::{Issue, Report, Severity};
 use crate::schema::{ControlKind, End, Link, LinkKind, Node, Role, Tier, Topology, UartIface};
 
@@ -99,6 +99,19 @@ pub fn effective_tiers(t: &Topology, id: &str) -> Vec<Tier> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Whether `rom-coop` can bring `node` back: the recovery agent of a
+/// vendor-stage2 node, or the boot core of a self-boot node whose MCU's
+/// ROM serial loader rewrites it ([`McuDef::has_serial_rom`]).
+fn rom_coop(reg: &Registry, node: &Node) -> bool {
+    match PortKind::from_name(&node.port) {
+        Some(PortKind::VendorStage2) => true,
+        Some(PortKind::SelfBoot) => reg.mcu(&node.mcu).is_some_and(|m| {
+            m.has_serial_rom() && matches!(m.serial_rom_image(), Some((ImageKind::Bootcore, _)))
+        }),
+        _ => false,
+    }
 }
 
 /// The board a node names. Pin and flash-size checks use only this (P1): a
@@ -1039,13 +1052,13 @@ impl<'a> Ctx<'a> {
                         );
                     }
                     Tier::RomCoop
-                        if !control(ControlKind::Cooperative)
-                            || PortKind::from_name(&node.port) != Some(PortKind::VendorStage2) =>
+                        if !control(ControlKind::Cooperative) || !rom_coop(self.reg, node) =>
                     {
                         self.err(
                             "V-12",
                             path.clone(),
-                            "rom-coop needs a vendor-stage2 node on a cooperative link",
+                            "rom-coop needs a node on a cooperative link that is vendor-stage2, \
+                             or self-boot on an MCU whose ROM serial loader rewrites its boot core",
                         );
                     }
                     Tier::RomForced | Tier::RomCoop => {}

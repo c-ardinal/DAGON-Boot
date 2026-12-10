@@ -22,6 +22,11 @@
 //! After serving (REBOOT, or update mode's idle exit) the core resets
 //! without a request, so the next start comes back here: the listen window
 //! again, then the request.
+//!
+//! The reset that asks for the app is the core's own, so the chip reports
+//! it as software to whatever starts next. The core keeps the cause it
+//! started with in a retained word ([`carry`], beside the cell) before it
+//! asks, and the image that starts reports that cause ([`take_cause`]).
 
 use dagon_agent::update_mode::{self, Entry, Port, Stay};
 use dagon_core::bootcore::{
@@ -29,7 +34,7 @@ use dagon_core::bootcore::{
 };
 use dagon_core::log::{Log, LogError, LogLayout};
 use dagon_events::Clock;
-use dagon_port::Flash;
+use dagon_port::{Flash, ResetCause};
 
 /// What the boot core does after [`begin`].
 pub enum Next {
@@ -127,4 +132,32 @@ where
     }
     put(START_APP);
     Next::AskForApp
+}
+
+/// The tag of a cause [`carry`] wrote: the word's upper 24 bits.
+const CARRIED: u32 = 0xDA60_5E00;
+
+/// The retained word that carries the reset cause across the core's
+/// request for the app: `cause`, tagged.
+pub const fn carry(cause: ResetCause) -> u32 {
+    CARRIED | cause.code() as u32
+}
+
+/// The reset cause an image reports at its start, given the cause the chip
+/// reports (`chip`) and the retained word (read through `read`). A reset
+/// the chip reports as software, with a cause [`carry`] wrote in the word,
+/// was the core's request for the app: the word's cause. Otherwise the
+/// chip's (a word left from a request that no start read, or memory that
+/// a power-on left, is not a software reset's). A tagged word is cleared
+/// through `write` (0), so the next software reset is the chip's again.
+pub fn take_cause(chip: ResetCause, read: impl Fn() -> u32, write: impl FnOnce(u32)) -> ResetCause {
+    let word = read();
+    if word & !0xFF != CARRIED {
+        return chip;
+    }
+    write(0);
+    match (chip, ResetCause::from_code(word as u8)) {
+        (ResetCause::Software, Some(carried)) => carried,
+        _ => chip,
+    }
 }

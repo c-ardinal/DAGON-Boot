@@ -195,12 +195,12 @@ pub extern "C" fn stage0_start() -> ! {
 /// as the confirmed boot core runs); returns only when it is no image
 /// stage0 may load, having changed nothing.
 fn run(f: &mut RomFlash, at: Place, period: Option<u32>) -> Refused {
-    // What an app may not load over: the retained cell (and, in the
-    // measuring build, the records below it).
+    // What an app may not load over: the carried cause and the retained
+    // cell (and, in the measuring build, the records below them).
     #[cfg(not(feature = "measure"))]
-    let kept = (layout::CELL[0], layout::CELL[1] + 4);
+    let kept = layout::KEPT;
     #[cfg(feature = "measure")]
-    let kept = (measure::RECORD, layout::CELL[1] + 4);
+    let kept = (measure::RECORD, layout::KEPT.1);
     let p = match load::plan_at(f, at, kept) {
         Ok(p) => p,
         Err(why) => return why,

@@ -17,6 +17,10 @@ extern "C" {
     pub fn esp_rom_spiflash_write(dst: u32, src: *const u32, len: u32) -> i32;
     pub fn esp_rom_spiflash_erase_sector(sector: u32) -> i32;
     pub fn software_reset() -> !;
+    /// The chip's code for the last reset of CPU `cpu` (0: PRO): the boot
+    /// core's, and stage0's in the measuring build only.
+    #[allow(dead_code)]
+    pub fn rtc_get_reset_reason(cpu: u32) -> u32;
 
     pub fn Cache_Disable_ICache() -> u32;
     pub fn Cache_Enable_ICache(autoload: u32);

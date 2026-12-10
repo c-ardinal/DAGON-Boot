@@ -4,13 +4,15 @@
 //! hand-over (an UPDATE_STAY in the app log) does so without a STAY, an
 //! erased APP slot (or a lost app log) puts it in recovery mode, where the
 //! host writes the app and the next start runs it; with nothing to serve
-//! the core asks stage0 for the app. Its ELF is `DAGON_ESP32S3_BOOTCORE_ELF` (the CI job
+//! the core asks stage0 for the app. STATUS reports the reset that started
+//! the core: the emulator's power-on, carried across the core's request for
+//! the app when stage0 starts no app. Its ELF is `DAGON_ESP32S3_BOOTCORE_ELF` (the CI job
 //! `stage0-qemu` builds it with the test key and the tag [`TAG`]).
 
 use super::*;
 use dagon_proto::payload::{
-    encode_reboot, mode, reboot_mode, target as xfer_target, HelloReq, HelloResp, SetPending,
-    XferBegin, XferChunk,
+    encode_reboot, mode, reboot_mode, reset_cause, target as xfer_target, HelloReq, HelloResp,
+    SetPending, StatusResp, XferBegin, XferChunk,
 };
 use dagon_proto::{find_sof, flags, max_payload, split_status, Cmd, Frame, Status, PROTO_VERSION};
 use std::io::{Read, Write};
@@ -197,6 +199,14 @@ impl Running {
         HelloResp::parse(&body).map_err(|e| format!("HELLO: {e:?}"))
     }
 
+    /// The reset cause STATUS reports.
+    fn reset_cause(&mut self) -> Result<u8, String> {
+        let body = self.ok(Cmd::Status, &[])?;
+        StatusResp::parse(&body)
+            .map(|s| s.reset_cause)
+            .map_err(|e| format!("STATUS: {e:?}"))
+    }
+
     fn reboot(&mut self) -> Result<(), String> {
         let mut p = [0u8; 8];
         let n = encode_reboot(reboot_mode::NORMAL, &mut p).unwrap();
@@ -270,6 +280,10 @@ fn window_then_app() -> Result<(), String> {
     if h.mode != mode::UPDATE {
         return Err(format!("HELLO mode {} in update mode", h.mode));
     }
+    let cause = r.reset_cause()?;
+    if cause != reset_cause::POWER_ON {
+        return Err(format!("STATUS reset cause {cause} after power-on"));
+    }
     r.reboot()?;
     // The next start's window passes without a STAY; the core asks.
     r.told(APP_RUNS, Duration::from_secs(20))
@@ -315,6 +329,13 @@ fn repair(n: Node, case: &str) -> Result<(), String> {
     let h = r.hello_until(Duration::from_secs(20))?;
     if h.mode != mode::RECOVERY {
         return Err(format!("HELLO mode {} with no app", h.mode));
+    }
+    // The core asked for the app by reset; its cause is still the power-on.
+    let cause = r.reset_cause()?;
+    if cause != reset_cause::POWER_ON {
+        return Err(format!(
+            "STATUS reset cause {cause} after the request for the app"
+        ));
     }
     r.write_app(&hdr, &body)?;
     r.reboot()?;

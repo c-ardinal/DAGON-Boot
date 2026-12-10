@@ -340,3 +340,35 @@ fn a_pending_core_whose_cell_does_not_hold_resets() {
     );
     assert!(matches!(next, Next::Reset));
 }
+
+/// The cause the image that starts after the core's request reports: the
+/// cause the core carried, once; any other start keeps the chip's.
+#[test]
+fn the_cause_before_the_request_is_reported_after_it_once() {
+    use dagon_node::handed::{carry, take_cause};
+    use dagon_port::ResetCause::{self, *};
+    let take = |chip: ResetCause, word: &std::cell::Cell<u32>| {
+        take_cause(chip, || word.get(), |w| word.set(w))
+    };
+    for carried in [PowerOn, Watchdog, Software, Pin, Unknown] {
+        let word = std::cell::Cell::new(carry(carried));
+        assert_eq!(take(Software, &word), carried);
+        assert_eq!(word.get(), 0, "cleared");
+        // The image's own software reset later is the chip's.
+        assert_eq!(take(Software, &word), Software);
+    }
+    // A tagged word under a reset the chip names otherwise (the power went
+    // before the started image read it): the chip's, and the word cleared.
+    let word = std::cell::Cell::new(carry(Pin));
+    assert_eq!(take(PowerOn, &word), PowerOn);
+    assert_eq!(word.get(), 0);
+    // Memory no request wrote: the chip's, the word left as it was.
+    for left in [0, 0xFFFF_FFFF, 0x1234_5678, carry(Pin) ^ 0x100] {
+        let word = std::cell::Cell::new(left);
+        assert_eq!(take(Software, &word), Software);
+        assert_eq!(word.get(), left);
+    }
+    // A tagged word with no cause's code: the chip's.
+    let word = std::cell::Cell::new(carry(Pin) & !0xFF);
+    assert_eq!(take(Software, &word), Software);
+}

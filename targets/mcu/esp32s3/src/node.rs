@@ -574,8 +574,10 @@ impl Link {
             agent.also_serves(dagon_conform::node::CMDS);
         }
         let taken = Taken {
-            // The SoC logs the cause of each reset itself: nothing to clear.
-            reset: EspReset.reset_cause(),
+            // The SoC logs the cause of each reset itself: nothing to clear,
+            // but the boot core's request for the app is a software reset
+            // that carries the cause before it.
+            reset: crate::reset::taken(EspReset.reset_cause()),
             // The trial watchdog never feeds while on trial; a confirmed
             // image runs the confirmed period.
             watchdog_ms: if trial {

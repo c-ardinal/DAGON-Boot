@@ -33,6 +33,7 @@ pub mod layout;
 pub mod links;
 pub mod liveness;
 pub mod otadata;
+pub mod reset;
 pub mod rom;
 pub mod rwdt;
 pub mod serve;

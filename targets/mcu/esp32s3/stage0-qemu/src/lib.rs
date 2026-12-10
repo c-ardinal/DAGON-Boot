@@ -1,5 +1,5 @@
 //! What both test images share: the ROM's text output and the retained
-//! cell of stage0's emulator layout.
+//! cell of stage0's layout.
 #![no_std]
 
 extern "C" {
@@ -7,9 +7,9 @@ extern "C" {
     fn software_reset() -> !;
 }
 
-/// The retained cell's place (stage0's `qemu_layout::CELL`).
+/// The retained cell's place (stage0's `layout::CELL`).
 #[allow(dead_code)]
-#[path = "../../stage0/src/qemu_layout.rs"]
+#[path = "../../stage0/src/layout.rs"]
 mod layout;
 
 /// Writes `line` (NUL-terminated) on the ROM's text output.

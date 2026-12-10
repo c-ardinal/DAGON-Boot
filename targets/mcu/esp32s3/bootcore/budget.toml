@@ -15,8 +15,8 @@
 
 [image]
 max_bytes = 196608
-# The only layout it builds with until the definition gives stage0's.
-features = ["qemu-layout"]
+# The image as nodes take it: no feature.
+features = []
 # The symbol table reader of the Xtensa toolchain, by either name espup
 # installs.
 nm = ["xtensa-esp-elf-nm", "xtensa-esp32s3-elf-nm"]

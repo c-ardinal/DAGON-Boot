@@ -183,7 +183,7 @@ def cargo_steps(app_image, images):
     if app_image:
         write["DAGON_STAGE0_HW_APP"] = str(Path(app_image).resolve())
     return [
-        (stage0, ["cargo", "build", "--release", "--locked", "--features", "qemu-layout,measure",
+        (stage0, ["cargo", "build", "--release", "--locked", "--features", "measure",
                   "--target-dir", "target/measure"], env),
         # The ELF paths above are under each package's own target folder: a
         # CARGO_TARGET_DIR in the environment would build elsewhere and leave

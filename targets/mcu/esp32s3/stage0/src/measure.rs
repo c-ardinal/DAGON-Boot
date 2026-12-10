@@ -27,7 +27,7 @@ use crate::rom::{reg_read, reg_write};
 
 /// The record's place: 32 words of RTC slow memory, then 32 for the
 /// record of the start before, below the retained cell
-/// (`qemu_layout::CELL`, 0x5000_1FF8); load plans keep off both.
+/// (`layout::CELL`, 0x5000_1FF8); load plans keep off both.
 pub const RECORD: u32 = 0x5000_1E00;
 const BEFORE: u32 = RECORD + 32 * 4;
 /// The words of a record.

@@ -8,12 +8,16 @@
 //! RTC watchdog for its own run and feeds it.
 
 use crate::rom::{reg_read, reg_write};
+use dagon_mcu_esp32s3::rwdt;
 
 const RTC_CNTL: u32 = 0x6000_8000;
 const WDTCONFIG0: u32 = RTC_CNTL + 0x98;
 const WDTCONFIG1: u32 = RTC_CNTL + 0x9C;
 const WDTFEED: u32 = RTC_CNTL + 0xAC;
 const WDTWPROTECT: u32 = RTC_CNTL + 0xB0;
+/// RTC_CNTL_STORE1: the slow clock calibration the ROM writes at each
+/// start (us, `rwdt::CAL_FRACT` fraction bits).
+const STORE1: u32 = RTC_CNTL + 0x54;
 const SWD_CONF: u32 = RTC_CNTL + 0xB4;
 const SWD_WPROTECT: u32 = RTC_CNTL + 0xB8;
 const TIMG0: u32 = 0x6001_F000;
@@ -51,11 +55,13 @@ pub fn hold() {
 }
 
 /// Arms the RTC watchdog to reset the main system after `period_ms`
-/// without a feed, on an RTC slow clock of `slow_hz`.
-pub fn arm(period_ms: u32, slow_hz: u32) {
-    let cal = ((1_000_000u64 << dagon_mcu_esp32s3::rwdt::CAL_FRACT) / u64::from(slow_hz)) as u32;
+/// without a feed, counted on the slow clock calibration in STORE1 (the
+/// ROM's, kept in the RTC domain) or a rate above the measured one without
+/// it (`dagon_mcu_esp32s3::rwdt::slow_cal`).
+pub fn arm(period_ms: u32) {
+    let ticks8 = rwdt::ticks8_per_ms(rwdt::slow_cal(reg_read(STORE1)));
     let multiplier = ((reg_read(EFUSE_RD_REPEAT_DATA1) >> 16) & 3) as u8;
-    let hold = dagon_mcu_esp32s3::rwdt::stage0_hold(period_ms, cal, multiplier);
+    let hold = rwdt::stage0_hold_at(period_ms, ticks8, multiplier);
     reg_write(WDTWPROTECT, WDT_KEY);
     reg_write(WDTCONFIG0, 0);
     reg_write(WDTCONFIG1, hold);

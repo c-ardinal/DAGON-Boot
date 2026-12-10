@@ -104,7 +104,7 @@ class Commands(unittest.TestCase):
 
     def test_prepare_names_the_measuring_build_to_the_image_writer(self):
         steps = e.cargo_steps("app.bin", Path("images"))
-        self.assertIn("qemu-layout,measure", steps[0][1])
+        self.assertIn("measure", steps[0][1])
         env = steps[2][2]
         self.assertIn("measure", env["DAGON_STAGE0_ELF"])
         self.assertTrue(env["DAGON_STAGE0_HW_APP"].endswith("app.bin"))

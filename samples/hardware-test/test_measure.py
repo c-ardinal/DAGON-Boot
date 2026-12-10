@@ -363,7 +363,14 @@ class Runs(unittest.TestCase):
                 return next(v for k, v in answer.items() if q.startswith(k))
             return answer
 
-        return measure.measure(a, name, flash=flash, read=read, wait=lambda s: None, ask=ask)
+        self.released = []
+
+        def release(chip, probe):
+            self.released.append((chip, probe))
+            return [{"command": c, "rc": 0} for c in measure.release_commands(chip, probe)]
+
+        return measure.measure(a, name, flash=flash, read=read, wait=lambda s: None, ask=ask,
+                               release=release)
 
     def test_probe_rs_node_measured_and_written_back(self):
         proj = self.project({"kind": "probe-rs", "chip": "STM32F401RETx"})
@@ -376,6 +383,23 @@ class Runs(unittest.TestCase):
         self.assertEqual(first[-2:], ["--probe", "0483:374b"])
         self.assertEqual(self.reads[0][:2], ("STM32F401RETx", "0483:374b"))
         self.assertEqual(self.cargo.read_text(), original)
+        # The probe let the core go before the write back (issue #161).
+        self.assertEqual(self.released, [("STM32F401RETx", "0483:374b")])
+
+    def test_the_core_is_let_go_after_the_probe(self):
+        cmds = measure.release_commands("STM32F401RETx", "0483:374b")
+        self.assertEqual(cmds[0][-3:], ["b32", "0xe000edfc", "0"])
+        self.assertEqual(cmds[1][-3:], ["b32", "0xe000edf0", "0xa05f0000"])
+        self.assertTrue(all(c[:2] == ["probe-rs", "write"] and "--probe" in c for c in cmds))
+        self.assertNotIn("--probe", measure.release_commands("RP2040", None)[0])
+        self.assertTrue(measure.cortex_m("RP2040"))
+        self.assertFalse(measure.cortex_m("esp32s3"))
+        # A probe-rs that cannot run is recorded, never raised.
+        def missing(cmd, **kw):
+            raise FileNotFoundError("probe-rs")
+        recs = measure.release_debug("STM32F401RETx", None, run=missing)
+        self.assertEqual(len(recs), 2)
+        self.assertTrue(all("error" in r for r in recs))
 
     def test_failed_measurement_and_failed_write_back_exit_2(self):
         proj = self.project({"kind": "probe-rs", "chip": "STM32F401RETx"})

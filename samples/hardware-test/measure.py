@@ -351,6 +351,45 @@ def probe_read(chip, probe, address, count=1, run=subprocess.run):
     return words[:count], cmd
 
 
+# Cortex-M debug registers (ARMv7-M / ARMv6-M architecture reference, C1.6):
+# DHCSR (halt control: a write needs DBGKEY in the top half) and DEMCR (the
+# vector catches VC_CORERESET and VC_HARDERR in bits 0 and 10).
+DHCSR = 0xE000EDF0
+DEMCR = 0xE000EDFC
+DBGKEY = 0xA05F0000
+
+
+def cortex_m(chip):
+    """Whether probe-rs chip `chip` has the Cortex-M debug registers (the
+    ESP32-S3's Xtensa cores do not)."""
+    return not chip.lower().startswith("esp")
+
+
+def release_commands(chip, probe):
+    """probe-rs commands leaving the core as a reset finds it with no debugger:
+    no vector catch (DEMCR 0) and debug off, so not halted (DHCSR DBGKEY
+    only). A debug session stopped by force (a `probe-rs attach` killed by
+    a timeout) was seen to leave DEMCR 0x01000401 and the core halted at
+    every reset since (issue #161): the node then answers nothing until a
+    probe lets it go."""
+    head = ["probe-rs", "write", "--chip", chip] + (["--probe", probe] if probe else [])
+    return [head + ["b32", hex(DEMCR), "0"], head + ["b32", hex(DHCSR), hex(DBGKEY)]]
+
+
+def release_debug(chip, probe, run=subprocess.run):
+    """Runs [`release_commands`]; the record of each (its command and exit
+    code, or the error that kept it from running). Never raises: it runs
+    after the measurement, whatever became of it."""
+    done = []
+    for cmd in release_commands(chip, probe):
+        try:
+            r = run(cmd, capture_output=True, text=True)
+            done.append({"command": cmd, "rc": r.returncode})
+        except OSError as e:
+            done.append({"command": cmd, "error": str(e)})
+    return done
+
+
 # ---- verdicts ----------------------------------------------------------
 
 
@@ -655,7 +694,8 @@ def read_chip(a, writer):
     return None
 
 
-def measure(a, name, flash=run_flash, read=probe_read, wait=time.sleep, ask=input):
+def measure(a, name, flash=run_flash, read=probe_read, wait=time.sleep, ask=input,
+            release=release_debug):
     m = MEASUREMENTS[name]
     d = node_definition(a.project, a.node)
     mcu = d["id"]
@@ -771,6 +811,10 @@ def measure(a, name, flash=run_flash, read=probe_read, wait=time.sleep, ask=inpu
         result["verdict"] = "FAIL"
         result["error"] = str(e) or type(e).__name__
     finally:
+        # The probe leaves no vector catch or halt behind (issue #161).
+        if chip and cortex_m(chip):
+            for rec in release(chip, a.probe):
+                log(rec)
         # Only a node the measuring build was written to (or may have been,
         # when the write stopped) gets its normal build back.
         result["restored"] = not wrote
@@ -809,8 +853,18 @@ def main(argv=None):
         g.add_argument("records", nargs="+", help="record folders (each holding result.json, or a folder of them)")
     r = sub.add_parser("restore")
     r.add_argument("--project", required=True)
+    rel = sub.add_parser("release", help="clear a Cortex-M core's vector catch and halt a debug session left")
+    rel.add_argument("--chip", required=True, help="probe-rs chip, e.g. STM32F401RETx")
+    rel.add_argument("--probe", help="probe-rs probe selector")
     sub.add_parser("selftest")
     a = p.parse_args(argv)
+    if a.cmd == "release":
+        if not cortex_m(a.chip):
+            raise SystemExit(f"{a.chip}: no Cortex-M debug registers to clear")
+        done = release_debug(a.chip, a.probe)
+        for rec in done:
+            print(json.dumps(rec))
+        return 0 if all(r.get("rc") == 0 for r in done) else 1
     if a.cmd == "restore":
         for f in restore(a.project):
             print(f"put back {f}")

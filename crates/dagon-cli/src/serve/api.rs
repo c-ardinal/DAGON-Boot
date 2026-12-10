@@ -151,7 +151,9 @@ fn config(server: &Server) -> Result<Config, String> {
 }
 
 /// The project of dagon.toml `path`, with the key folders it may take key
-/// files from.
+/// files from; with `--key` given at start, that file is its signing key
+/// and its folder (where `dagon key gen` puts the pubkey beside it) a key
+/// folder.
 /// Its error goes to the page (routes and jobs): the project's folder and
 /// home in it are hidden.
 pub(super) fn config_at(server: &Server, path: Option<&Path>) -> Result<Config, String> {
@@ -163,6 +165,10 @@ pub(super) fn config_at(server: &Server, path: Option<&Path>) -> Result<Config, 
     c.key_roots = super::project::home(server)
         .map(|h| super::project::key_dirs(&h))
         .unwrap_or_default();
+    if let Some(k) = server.signing_key.get() {
+        c.signing_key = Some(k.clone());
+        c.key_roots.extend(k.parent().map(Path::to_path_buf));
+    }
     Ok(c)
 }
 

@@ -2423,3 +2423,46 @@ fn written_packages_are_kept_listed_and_read_back_for_the_page() {
     assert_eq!(http(&a, "GET", "/v1/kept/v9.9.9", &h, b"").0, 404);
     assert_eq!(http(&a, "GET", "/v1/kept/..", &h, b"").0, 400);
 }
+
+/// `dagon serve --key <file>`: the jobs sign with that file, and the
+/// pubkey beside it (dagon key gen's pair, outside the project and the key
+/// folders) is accepted, as with DAGON_SIGNING_KEY naming the same file.
+#[test]
+fn the_key_given_at_start_signs_the_jobs() {
+    let (a, home) = with_home("start-key-jobs");
+    let outside = dagon_sign::generate_to_dir(&a.dir.join("outside-keys")).unwrap();
+    let pubkey = outside
+        .public_path
+        .to_string_lossy()
+        .replace(char::from(92), "/");
+    std::fs::write(
+        home.join("proj/dagon.toml"),
+        format!("format = 1\ntopology = \"topology/t.yaml\"\npubkey = {pubkey:?}\n"),
+    )
+    .unwrap();
+    let config = home.join("proj/dagon.toml");
+    // Without --key the pair outside is refused, for the page and the jobs.
+    assert!(
+        super::api::serve_key(&super::api::config_at(&a.server, Some(&config)).unwrap()).is_err()
+    );
+    let o: crate::cli::ServeArgs =
+        crate::cli::args(&["--key", &outside.secret_path.to_string_lossy()]);
+    a.server
+        .signing_key
+        .set(std::fs::canonicalize(o.key.as_deref().unwrap()).unwrap())
+        .unwrap();
+    let cfg = super::api::config_at(&a.server, Some(&config)).unwrap();
+    let key = super::api::serve_key(&cfg).unwrap();
+    assert_eq!(*key.pk, outside.public_key);
+    assert_eq!(
+        super::start_key(&o, &a.server, Some(&config)).unwrap(),
+        Some(outside.public_key)
+    );
+    let (st, body) = post(
+        &a,
+        "/v1/project/open",
+        serde_json::json!({ "path": "proj" }),
+    );
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(a.server.release_key(), Some(outside.public_key));
+}

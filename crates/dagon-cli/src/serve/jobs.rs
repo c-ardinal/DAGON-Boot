@@ -75,6 +75,10 @@ pub struct Server {
     pub agent_api: std::sync::OnceLock<Arc<AgentApi>>,
     /// Where agent API keys are; unset: [`crate::keystore::Keys::system`].
     pub keys: std::sync::OnceLock<crate::keystore::Keys>,
+    /// The signing key file `--key` named at start, resolved: every job
+    /// signs with it (over dagon.toml's), and its folder is a key folder
+    /// wherever it lies. Unset: the project's own sources.
+    pub signing_key: std::sync::OnceLock<PathBuf>,
 }
 
 /// One agent call: the prompt in, the agent's text out.
@@ -109,6 +113,7 @@ impl Server {
             asking: AtomicBool::new(false),
             agent_api: std::sync::OnceLock::new(),
             keys: std::sync::OnceLock::new(),
+            signing_key: std::sync::OnceLock::new(),
         })
     }
 

@@ -6,8 +6,8 @@ use std::path::{Component, Path, PathBuf};
 
 use super::merge::Def;
 use super::{
-    page_safe, BoardDef, McuDef, Origin, Part, Partition, Placement, Registry, Slot, Writer,
-    FORMAT, HEADER, PROJECT_TEXT,
+    page_safe, BoardDef, McuDef, Origin, Part, Partition, Placement, PortKind, Registry, Slot,
+    Writer, FORMAT, HEADER, PROJECT_TEXT,
 };
 
 pub const MCU_FILE: &str = "dagon-mcu.toml";
@@ -742,7 +742,28 @@ fn parse_mcu(text: &str, pkg: &Pkg<'_>) -> Result<McuDef, DefError> {
         .or_else(|e| err(&at, e))?;
     super::requirements::check_mcu(&m).or_else(|e| err(&at, e))?;
     unique_keys(Def::Mcu, text, &at)?;
+    port_profiles(&m, text, pkg, &at)?;
     Ok(m)
+}
+
+/// Each port profile of `m` (read from `text`) gives a definition that
+/// loads on its own, on another port than `m`'s.
+fn port_profiles(m: &McuDef, text: &str, pkg: &Pkg<'_>, at: &str) -> Result<(), DefError> {
+    if m.port_profiles.is_empty() {
+        return Ok(());
+    }
+    let t: toml::Table = toml::from_str(text).or_else(|e| err(at, e.to_string()))?;
+    for port in m.port_profiles.keys() {
+        let here = format!("{at} [{}.{port}]", super::merge::PROFILE);
+        match PortKind::from_name(port) {
+            Some(p) if p != m.port => {}
+            _ => return err(&here, format!("'{port}' is not another port of the MCU")),
+        }
+        let on = super::merge::on_port(&t, port).or_else(|e| err(&here, e))?;
+        let text = toml::to_string(&on).or_else(|e| err(&here, e.to_string()))?;
+        parse_mcu(&text, pkg).or_else(|e| err(&here, format!("{}: {}", e.at, e.msg)))?;
+    }
+    Ok(())
 }
 
 fn number(s: &str) -> Option<u32> {

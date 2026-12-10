@@ -233,6 +233,13 @@ impl McuDef {
             .iter()
             .any(|s| s.image == ImageKind::Bootcore)
     }
+
+    /// Its stages set their clocks in the port's own code from the clock
+    /// the boot ROM leaves (an espflash MCU: the ROM loads stage0 as an
+    /// ESP image), so the definition lists no clock setup for them.
+    pub fn clocks_set_by_port(&self) -> bool {
+        matches!(self.writer, super::Writer::Espflash { .. })
+    }
 }
 
 /// How a stage takes a clock through one kind of PLL.
@@ -450,6 +457,7 @@ fn stm32f401_pll(s: &ClockSetup, _: ClockStage) -> Result<(), String> {
 /// `[[stage0.clock]]` of an MCU with a stage0 ([`check_stage`]).
 pub fn check_mcu(m: &McuDef) -> Result<(), String> {
     match &m.stage0 {
+        Some(s) if s.clock.is_empty() && m.clocks_set_by_port() => Ok(()),
         Some(s) => check_stage(ClockStage::Stage0, &s.clock),
         None => Ok(()),
     }
@@ -463,6 +471,7 @@ pub fn check_boot_loader_and_app(m: &McuDef) -> Result<(), String> {
         match (m.clock_setups(stage), boot) {
             (None, false) => {}
             (Some(c), true) => check_stage(stage, c)?,
+            (None, true) if m.clocks_set_by_port() => {}
             (None, true) => {
                 return Err(format!(
                     "{}.clock needs exactly one setup with source \"internal\" (it has none): an \

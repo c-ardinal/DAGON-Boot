@@ -540,6 +540,20 @@ pub struct DoctorCheck {
     pub slow: bool,
 }
 
+/// `[port_profile.<port>]` of an MCU definition: the override that turns
+/// the definition into the one for that port ([`overrides`]).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(transparent)]
+pub struct PortProfile(pub toml::Table);
+
+impl PartialEq for PortProfile {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_string() == other.0.to_string()
+    }
+}
+
+impl Eq for PortProfile {}
+
 /// `dagon-mcu.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -553,6 +567,11 @@ pub struct McuDef {
     pub name: String,
     /// `self-boot` or `vendor-stage2`.
     pub port: PortKind,
+    /// `[port_profile.<port>]`: another port the MCU runs on, written as an override of the rest
+    /// of the definition (no `port`, no `port_profile`); a project picks it with
+    /// `[mcu_override.<id>] port = "<port>"`.
+    #[serde(default, rename = "port_profile")]
+    pub port_profiles: BTreeMap<String, PortProfile>,
     /// GPIO0..n-1 checked for nodes without a board; 0 when pins are named by port.
     #[serde(default)]
     pub gpio_count: u8,

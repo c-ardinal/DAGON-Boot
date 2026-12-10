@@ -49,10 +49,28 @@ fn numeric_paths(v: &toml::Value, at: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+/// The numeric fields of `texts`, an MCU definition's port profiles read
+/// as the definitions they give (the profile itself is an override).
 fn paths(texts: &[&str]) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for t in texts {
-        numeric_paths(&t.parse::<toml::Value>().unwrap(), "", &mut out);
+        let table: toml::Table = t.parse().unwrap();
+        let ports: Vec<String> = table
+            .get(super::merge::PROFILE)
+            .and_then(toml::Value::as_table)
+            .map(|p| p.keys().cloned().collect())
+            .unwrap_or_default();
+        let own = table
+            .get("port")
+            .and_then(toml::Value::as_str)
+            .map(str::to_string);
+        for port in own.into_iter().chain(ports) {
+            let on = super::merge::on_port(&table, &port).unwrap();
+            numeric_paths(&toml::Value::Table(on), "", &mut out);
+        }
+        if !table.contains_key("port") {
+            numeric_paths(&toml::Value::Table(table), "", &mut out);
+        }
     }
     out
 }

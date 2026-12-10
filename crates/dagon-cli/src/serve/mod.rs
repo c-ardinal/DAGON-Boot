@@ -111,6 +111,10 @@ pub fn command(a: &ServeArgs) -> Result<(), String> {
         .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let server = Server::new(passphrase()?, port, config.clone(), web.clone());
+    if let Some(k) = a.key.as_deref() {
+        let k = std::fs::canonicalize(k).map_err(|e| format!("--key {k}: {e}"))?;
+        let _ = server.signing_key.set(k);
+    }
     let key = start_key(a, &server, config.as_deref()).map_err(|e| {
         format!(
             "dagon serve needs the developer's public key: pass --pubkey <file> \

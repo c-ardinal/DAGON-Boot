@@ -297,7 +297,7 @@ hardware changes", and record which one brought the hub back.
 To tell where a lost reconnect comes from, the same three restarts can be
 tried by hand through the USB hub on a build from before the node
 re-attaches by itself (the first parent of merge 337eeaaf): a reset by the
-RUN pin, and the restart after `dagon rollback hub`; for each, whether the
+RUN pin, and the restart after `dagon rollback --node hub`; for each, whether the
 PC sees the hub again. (A REBOOT without an update has no CLI command.)
 
 ## USB re-attach of the ESP32-S3
@@ -315,10 +315,10 @@ checked here: its app has the same re-attach behind the feature
 
    ```sh
    python samples/hardware-test/usb_seen.py --vid 303a --pid 1001 --rounds 10 \
-       --restart "<dagon> rollback watch --project <dir>" --out <log dir>
+       --restart "<dagon> rollback --node watch --config <dir>/dagon.toml" --out <log dir>
    ```
 
-   `dagon rollback watch` switches the watch to its other app slot and
+   `dagon rollback --node watch` switches the watch to its other app slot and
    restarts it, so both slots must hold a version (after `batch`, for
    example). Each round waits for the command to exit before the next one
    starts (at most 120 s), and a round whose command fails counts as a
@@ -329,8 +329,12 @@ checked here: its app has the same re-attach behind the feature
    with `--features usb-reattach` (samples/esp32s3-app forwards it), write
    it, and repeat step 2.
 
-The result for each run is the summary line (`10 of 10 restarts came back,
-longest absence N s`) and the JSON in the log folder. All rounds passing
+The result for each run is the summary line (`10 of 10 restarts passed
+(N came back, M stayed present), longest absence N s`) and the JSON in the
+log folder. A round where the port stayed present (the PC never lost the
+device, `stayed` in the JSON) passes when the restart command succeeded:
+there was no re-enumeration to come back from. By hand it fails, as nothing
+shows the restart happened. All rounds passing
 without the feature: the ESP32-S3 does not need it. A failure without it
 and none with it: the feature becomes the default.
 
@@ -456,6 +460,9 @@ python samples/hardware-test/measure.py boot-time ~/dagon-measure
 
 # a run stopped before it put a Cargo.toml back
 python samples/hardware-test/measure.py restore --project <project>
+
+# a Cortex-M node a debug session left halted (vector catch in DEMCR)
+python samples/hardware-test/measure.py release --chip STM32F401RETx [--probe <sel>]
 
 # no hardware
 python samples/hardware-test/measure.py selftest
@@ -583,14 +590,23 @@ read) and `result.json` (the value, its limit, PASS / FAIL, whether the
 normal build went back). Exit code: 0 PASS, 1 FAIL with the normal build
 back, 2 the normal build could not be written back.
 
+After a run on a Cortex-M chip (`--chip` or a probe-rs writer) the core is
+let go through the probe whatever the result: no vector catch (DEMCR 0)
+and debug off (DHCSR). A debug session stopped by force (a `probe-rs
+attach` killed by a timeout) was seen to leave the catch on reset and the
+core halted, so the node answered nothing after its next reset (issue
+#161); `measure.py release` does the same by hand, then `probe-rs reset`
+restarts the node.
+
 ## ESP32-S3 stage0 run
 
 DAGON's own ESP32-S3 stage0 (`targets/mcu/esp32s3/stage0`) boots in
-Espressif's QEMU in CI; its place in the MCU definition waits for what
-only the board shows: the real CPU clock while stage0 runs, the RTC slow
-clock's rate, the time of the signature check and of the body hash, where
-the ROM's text output appears, and which RTC STORE registers and which
-RTC slow memory an app leaves alone (the place of the retained cell).
+Espressif's QEMU in CI; its layout (`stage0/src/layout.rs`) was checked
+by this run on the M5StopWatch: the real CPU clock while stage0 runs, the
+RTC slow clock's rate, the time of the signature check and of the body
+hash, where the ROM's text output appears, and which RTC STORE registers
+and which RTC slow memory an app leaves alone (the place of the retained
+cell).
 `esp_stage0.py` runs stage0's measuring build (feature `measure`) on the
 M5StopWatch with the test boot core and app of the emulator test, which
 write what stage0 recorded on the ROM's text output.

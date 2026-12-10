@@ -21,7 +21,8 @@ class Ports(unittest.TestCase):
 class Rounds(unittest.TestCase):
     def test_left_and_back_in_time_passes(self):
         r = u.round_result([(0.0, True), (0.4, False), (3.1, True)])
-        self.assertEqual(r, {"left": True, "back": True, "gone_s": 2.7, "pass": True})
+        self.assertEqual(r, {"left": True, "back": True, "stayed": False, "gone_s": 2.7,
+                             "pass": True})
 
     def test_back_too_late_fails(self):
         r = u.round_result([(0.0, True), (1.0, False), (40.0, True)])
@@ -29,7 +30,8 @@ class Rounds(unittest.TestCase):
         self.assertEqual(r["gone_s"], 39.0)
 
     def test_never_left_or_never_back_fails(self):
-        self.assertFalse(u.round_result([(0.0, True)])["left"])
+        stayed = u.round_result([(0.0, True)])
+        self.assertEqual((stayed["left"], stayed["stayed"], stayed["pass"]), (False, True, False))
         r = u.round_result([(0.0, True), (1.0, False)])
         self.assertEqual((r["left"], r["back"], r["pass"]), (True, False, False))
 
@@ -50,7 +52,11 @@ class Rounds(unittest.TestCase):
         rounds = [u.round_result([(0, True), (1, False), (3, True)]),
                   u.round_result([(0, True), (1, False), (6.5, True)]),
                   u.round_result([(0, True)])]
-        self.assertEqual(u.summary(rounds), "2 of 3 restarts came back, longest absence 5.5 s")
+        self.assertEqual(u.summary(rounds),
+                         "2 of 3 restarts passed (2 came back, 0 stayed present), longest absence 5.5 s")
+        rounds.append(u.with_command(u.round_result([(0, True)]), 0))
+        self.assertEqual(u.summary(rounds),
+                         "3 of 4 restarts passed (2 came back, 1 stayed present), longest absence 5.5 s")
 
 
 class Command(unittest.TestCase):
@@ -60,7 +66,16 @@ class Command(unittest.TestCase):
         self.assertTrue(u.with_command(back, 0)["pass"])
         self.assertFalse(u.with_command(back, 1)["pass"])
         self.assertFalse(u.with_command(back, "timeout")["pass"])
-        self.assertFalse(u.with_command(u.round_result([(0.0, True)]), 0)["pass"])
+        # Stayed present: passes after a restart command that succeeded,
+        # never by hand or after a failed command, and says so.
+        stayed = u.round_result([(0.0, True)])
+        self.assertTrue(u.with_command(stayed, 0)["pass"])
+        self.assertFalse(u.with_command(stayed, 1)["pass"])
+        self.assertFalse(u.with_command(stayed, None)["pass"])
+        self.assertEqual(u.round_line(1, u.with_command(stayed, 0)), "restart 1: PASS stayed present")
+        self.assertEqual(u.round_line(2, u.with_command(stayed, None)),
+                         "restart 2: FAIL stayed present (by hand: no sign of the restart)")
+        self.assertEqual(u.round_line(3, u.with_command(back, 0)), "restart 3: PASS 2.7 s away")
 
     def test_the_next_round_waits_for_the_command(self):
         import sys

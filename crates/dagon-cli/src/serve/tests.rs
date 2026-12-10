@@ -2423,3 +2423,79 @@ fn written_packages_are_kept_listed_and_read_back_for_the_page() {
     assert_eq!(http(&a, "GET", "/v1/kept/v9.9.9", &h, b"").0, 404);
     assert_eq!(http(&a, "GET", "/v1/kept/..", &h, b"").0, 400);
 }
+
+/// `dagon serve --key <file>`: the jobs sign with that file, and the
+/// pubkey beside it (dagon key gen's pair, outside the project and the key
+/// folders) is accepted, as with DAGON_SIGNING_KEY naming the same file.
+#[test]
+fn the_key_given_at_start_signs_the_jobs() {
+    let (a, home) = with_home("start-key-jobs");
+    let outside = dagon_sign::generate_to_dir(&a.dir.join("outside-keys")).unwrap();
+    let pubkey = outside
+        .public_path
+        .to_string_lossy()
+        .replace(char::from(92), "/");
+    std::fs::write(
+        home.join("proj/dagon.toml"),
+        format!("format = 1\ntopology = \"topology/t.yaml\"\npubkey = {pubkey:?}\n"),
+    )
+    .unwrap();
+    let config = home.join("proj/dagon.toml");
+    // Without --key the pair outside is refused, for the page and the jobs.
+    assert!(
+        super::api::serve_key(&super::api::config_at(&a.server, Some(&config)).unwrap()).is_err()
+    );
+    let o: crate::cli::ServeArgs =
+        crate::cli::args(&["--key", &outside.secret_path.to_string_lossy()]);
+    a.server
+        .signing_key
+        .set(std::fs::canonicalize(o.key.as_deref().unwrap()).unwrap())
+        .unwrap();
+    let cfg = super::api::config_at(&a.server, Some(&config)).unwrap();
+    let key = super::api::serve_key(&cfg).unwrap();
+    assert_eq!(*key.pk, outside.public_key);
+    assert_eq!(
+        super::start_key(&o, &a.server, Some(&config)).unwrap(),
+        Some(outside.public_key)
+    );
+    let (st, body) = post(
+        &a,
+        "/v1/project/open",
+        serde_json::json!({ "path": "proj" }),
+    );
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(a.server.release_key(), Some(outside.public_key));
+}
+
+/// Started with `--key`, a project the page makes gets a pair of its own
+/// and opens with it: the key given at start signs only for a project
+/// whose pubkey is its public half (or that names none).
+#[test]
+fn a_project_with_its_own_pair_keeps_it_under_the_key_given_at_start() {
+    let (a, home) = with_home("start-key-own");
+    let outside = dagon_sign::generate_to_dir(&a.dir.join("outside-keys")).unwrap();
+    a.server
+        .signing_key
+        .set(std::fs::canonicalize(&outside.secret_path).unwrap())
+        .unwrap();
+    std::fs::create_dir_all(home.join("y")).unwrap();
+    std::fs::write(home.join("y/main.yaml"), YAML).unwrap();
+    for (path, init) in [("fresh", false), ("y", true)] {
+        let (route, body) = if init {
+            ("/v1/project/init", serde_json::json!({ "path": path }))
+        } else {
+            ("/v1/project/new", serde_json::json!({ "path": path }))
+        };
+        let (st, body) = post(&a, route, body);
+        assert_eq!(st, 200, "{route}: {body}");
+        let own = dagon_sign::load_public_key(
+            &home
+                .join(".dagon/keys")
+                .join(path)
+                .join(dagon_sign::PUBLIC_FILE),
+        )
+        .unwrap();
+        assert_eq!(a.server.release_key(), Some(own), "{route}");
+        assert_ne!(own, outside.public_key);
+    }
+}

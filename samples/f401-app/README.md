@@ -44,7 +44,11 @@ that bound to the watchdog guard for each showing. The host tests of
 `src/screen.rs` hold a simulated bus and check that the write fails at its
 limit, that the set-up is sent again after a failure, and that no showing
 passes the bound. RTT shows the longest write measured so far
-(`display: longest write N us`).
+(`display: longest write N us`). On the NUCLEO-F401RE with the shield the
+longest write measured was 573 us (hardware test of the develop build of
+4002efc2, RTT): 1.5 times the free-bus time, the interrupts served late
+included, and 35 times under the limit, so a write that reaches 20 ms is a
+held bus, not a slow one.
 
 Version display (this app's own format, `seg::version`):
 

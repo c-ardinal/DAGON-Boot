@@ -56,6 +56,23 @@ struct Tail {
     end: u32,
 }
 
+/// Boot core slots, A first.
+#[derive(Clone, Copy)]
+enum Cores {
+    /// (start, length), the header inline at the slot start.
+    Inline(&'static [(u32, u32)]),
+    Placed(&'static [Place]),
+}
+
+impl Cores {
+    fn get(self, i: usize) -> Option<Place> {
+        match self {
+            Cores::Inline(c) => c.get(i).map(|&(start, len)| Place::inline(start, len)),
+            Cores::Placed(c) => c.get(i).copied(),
+        }
+    }
+}
+
 pub struct LogStore<F, M> {
     flash: F,
     log: Log,
@@ -63,9 +80,12 @@ pub struct LogStore<F, M> {
     /// no app runs, as in the boot core's update mode).
     running: u8,
     slots: SlotLayout<'static>,
-    /// Boot core slots (start, length), A first, header inline; `None`:
-    /// the MCU keeps none.
-    cores: Option<&'static [(u32, u32)]>,
+    /// Boot core slots, A first; `None`: the MCU keeps none.
+    cores: Option<Cores>,
+    /// The boot core's own log, where its records go when the MCU keeps
+    /// them apart from the app's; `None`: in [`LogStore::log`] with the
+    /// app's.
+    core_log: Option<Log>,
     /// The trial cell holds what is written to it; without it no boot core
     /// is taken (stage0 could not count its starts).
     cell_holds: bool,
@@ -129,6 +149,7 @@ impl<F: Flash, M: LogMcu> LogStore<F, M> {
             running,
             slots,
             cores: None,
+            core_log: None,
             cell_holds: false,
             regions,
             hands_over: false,
@@ -143,9 +164,31 @@ impl<F: Flash, M: LogMcu> LogStore<F, M> {
     /// no capacity, so the agent refuses BOOTCORE.
     pub fn with_cores(self, cores: &'static [(u32, u32)], cell_holds: bool) -> Self {
         LogStore {
-            cores: Some(cores),
+            cores: Some(Cores::Inline(cores)),
             cell_holds,
             ..self
+        }
+    }
+
+    /// [`LogStore::with_cores`] for boot core slots given as places (a
+    /// header detached into its own erase unit) whose records go to the
+    /// boot core's own log `core_log`, as stage0 and the boot core read
+    /// them (the ESP32-S3 under stage0). With no valid face of that log the
+    /// store takes no boot core slots (the agent refuses BOOTCORE).
+    pub fn with_core_places(
+        mut self,
+        cores: &'static [Place],
+        core_log: &LogLayout,
+        cell_holds: bool,
+    ) -> Self {
+        match Log::load(&mut self.flash, core_log) {
+            Ok(log) => LogStore {
+                cores: Some(Cores::Placed(cores)),
+                core_log: Some(log),
+                cell_holds,
+                ..self
+            },
+            Err(_) => self,
         }
     }
 
@@ -174,7 +217,6 @@ impl<F: Flash, M: LogMcu> LogStore<F, M> {
                 .cores
                 .ok_or(StoreError::Unsupported)?
                 .get(i)
-                .map(|&(start, len)| Place::inline(start, len))
                 .ok_or(StoreError::Range),
             _ => Err(StoreError::Unsupported),
         }
@@ -217,15 +259,18 @@ impl<F: Flash, M: LogMcu> LogStore<F, M> {
             version,
             digest16: header_digest16(hdr),
         };
+        let log = match (t, &mut self.core_log) {
+            (target::BOOTCORE, Some(own)) => own,
+            _ => &mut self.log,
+        };
         if k == kind::SLOT_PENDING {
             // The trials then write into this room, never erasing.
-            self.log
-                .reserve(&mut self.flash, trial_room(M::TRIAL_ATTEMPTS))
+            log.reserve(&mut self.flash, trial_room(M::TRIAL_ATTEMPTS))
                 .map_err(|_| StoreError::Flash)?;
         }
         let r = match t {
-            target::BOOTCORE => self.log.append_core(&mut self.flash, k, at, reason::NONE),
-            _ => self.log.append(&mut self.flash, k, at, reason::NONE),
+            target::BOOTCORE => log.append_core(&mut self.flash, k, at, reason::NONE),
+            _ => log.append(&mut self.flash, k, at, reason::NONE),
         };
         r.map_err(|_| StoreError::Flash)
     }
@@ -381,9 +426,11 @@ impl<F: Flash, M: LogMcu> SlotStore for LogStore<F, M> {
     /// The log keeps room for the trials it starts (the boot stage never
     /// erases).
     fn keep_room(&mut self) -> Result<(), StoreError> {
-        self.log
-            .reserve(&mut self.flash, trial_room(M::TRIAL_ATTEMPTS))
-            .map_err(|_| StoreError::Flash)
+        for log in core::iter::once(&mut self.log).chain(self.core_log.as_mut()) {
+            log.reserve(&mut self.flash, trial_room(M::TRIAL_ATTEMPTS))
+                .map_err(|_| StoreError::Flash)?;
+        }
+        Ok(())
     }
 
     /// The hand-over to the boot core's update mode: UPDATE_STAY in the
@@ -418,9 +465,10 @@ impl<F: Flash, M: LogMcu> SlotStore for LogStore<F, M> {
             target::APP => Some(self.status()),
             target::BOOTCORE if self.cores.is_some() => {
                 let heads = self.heads(target::BOOTCORE, &StatusResp::default().slots);
-                let c = self.log.core;
+                let log = self.core_log.as_ref().unwrap_or(&self.log);
+                let c = log.core;
                 let running = c.confirmed.map_or(slot::A, |r| r.slot);
-                Some(c.status(&heads, running, self.log.generation))
+                Some(c.status(&heads, running, log.generation))
             }
             _ => None,
         }

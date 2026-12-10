@@ -1,6 +1,6 @@
-//! ESP32-S3 boot core under DAGON's stage0: the image in the factory
-//! partition that stage0 checks and starts at every reset (the boot core
-//! slot of stage0's `layout`), with the app handed over by reset
+//! ESP32-S3 boot core under DAGON's stage0: the image in one of the two
+//! boot core partitions (core_a, core_b) that stage0 checks and starts at
+//! every reset (the boot core slots of stage0's `layout`), with the app handed over by reset
 //! (`dagon_core::bootcore::start_handed`). It runs from RAM, on the ROM's
 //! flash driver and UART0 as the ROM left them, and the RTC watchdog
 //! armed for its own run (the trial period, fed while it waits).
@@ -63,8 +63,16 @@ use uart::Uart0;
 
 include!(concat!(env!("OUT_DIR"), "/window.rs"));
 
-/// The boot core slot it runs from (the only one: the factory partition).
-const RUNNING: u8 = 0;
+/// The boot core slot it runs from, as stage0 wrote it before the start
+/// (slot A for a word no slot has).
+fn running() -> u8 {
+    // SAFETY: a retained RTC memory word, read as a word.
+    let w = unsafe { core::ptr::read_volatile(layout::STARTED_CORE as *const u32) };
+    u8::try_from(w)
+        .ok()
+        .filter(|s| usize::from(*s) < layout::CORE_PLACES.len())
+        .unwrap_or(0)
+}
 /// The longest the core waits before it feeds the watchdog again.
 const FEED_EVERY_MS: u32 = TRIAL_WDT_MS / 4;
 
@@ -175,6 +183,7 @@ pub extern "C" fn core_start() -> ! {
     // SAFETY: a ROM function reading the reset state register.
     let chip = dagon_mcu_esp32s3::reset::cause_of(unsafe { rom::rtc_get_reset_reason(0) });
     let cause = take_cause(chip, read_cause, write_cause);
+    let running = running();
     flash::attach();
     let mut f = RomFlash;
     let mut clock = Cycles::new();
@@ -185,7 +194,7 @@ pub extern "C" fn core_start() -> ! {
         Logs {
             core: &layout::CORE_LOG,
             app: &layout::APP_LOG,
-            running: (RUNNING, layout::CORE_PLACES[RUNNING as usize].header),
+            running: (running, layout::CORE_PLACES[usize::from(running)].header),
             max: TRIAL_ATTEMPTS,
         },
         CellIo {

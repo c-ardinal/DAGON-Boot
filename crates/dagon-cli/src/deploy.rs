@@ -267,8 +267,9 @@ pub fn command(a: &DeployArgs) -> Result<(), String> {
         .map(|n| nodebuild::last_build(&cfg, n).map(|(_, e)| (n.clone(), versions[n], e)))
         .collect::<Result<Vec<_>, _>>()?;
     let elfs = release_inputs(&cfg, &t, elfs)?;
-    // Every node with a boot crate gets its boot core into the package; the
-    // node takes it only when its version differs from the running one.
+    // Every node whose boot core builds from a package (its boot crate, or
+    // its MCU's standalone boot core) gets it into the package; the node
+    // takes it only when its version differs from the running one.
     let mut cores = Vec::new();
     {
         let reg = crate::defs::registry(&cfg)?;
@@ -277,8 +278,8 @@ pub fn command(a: &DeployArgs) -> Result<(), String> {
             let n = t
                 .node(id)
                 .ok_or_else(|| format!("no node '{id}' in the topology"))?;
-            let boot = cfg.base.join(crate::extgen::BOOT_CRATES).join(id);
-            if !with_cores && !boot.join("Cargo.toml").is_file() {
+            let source = crate::flash::core_source(&cfg, &reg, n)?;
+            if !with_cores && source.is_none() {
                 continue;
             }
             let built = crate::flash::build_core_slots(
@@ -289,9 +290,9 @@ pub fn command(a: &DeployArgs) -> Result<(), String> {
                 &mut log,
                 &AtomicBool::new(false),
             )?;
-            if !built.is_empty() {
-                let dir = cfg.base.join(crate::extgen::BOOT_CRATES).join(id);
-                cores.push((id.clone(), crate::srcver::crate_version(&dir)?, built));
+            if let (false, Some(source)) = (built.is_empty(), source) {
+                let version = crate::srcver::crate_version(source.dir())?;
+                cores.push((id.clone(), version, built));
             }
         }
     }

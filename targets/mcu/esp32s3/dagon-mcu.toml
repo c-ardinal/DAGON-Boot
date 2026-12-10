@@ -623,9 +623,10 @@ fix = ["cargo", "install", "espflash", "--locked"]
 # The DAGON stage0 port (a project picks it with `[mcu_override.esp32s3]
 # port = "self-boot"`): stage0 at flash 0x0 in place of the ESP-IDF 2nd
 # stage, the boot core in factory, the two state logs in the dagon
-# partition past the header sectors (src/under_stage0.rs). The partition
-# table stays; otadata is not read.
+# partition past the header sectors (src/under_stage0.rs). Its partition
+# table splits factory into the two boot core slots; otadata is not read.
 [port_profile.self-boot]
+partitions = "partitions-self-boot.csv"
 layout = { stage0 = { at = 0x0, size = 0x8000 }, bootcore_log = { faces = [0x71_4000, 0x71_6000], face_size = 0x2000 }, app_log = { faces = [0x71_8000, 0x71_A000], face_size = 0x2000 } }
 # Stage0 checks the boot core under the key built into its own image; the
 # ROM loads it as an ESP image from 0x0 up to the partition table.
@@ -639,13 +640,24 @@ image = "agent"
 binding = "any"
 dagon-remove = true
 
+# Two boot core slots in place of factory, so an app writes one while
+# the other stays (stage0 copies the core into RAM, so either slot runs
+# the same body; the header binds it to its slot).
 [[port_profile.self-boot.slot]]
 image = "bootcore"
 binding = "a"
 header = "detached"
-partition = "factory"
+partition = "core_a"
 header_partition = "dagon"
 header_offset = 0x2000
+
+[[port_profile.self-boot.slot]]
+image = "bootcore"
+binding = "b"
+header = "detached"
+partition = "core_b"
+header_partition = "dagon"
+header_offset = 0x3000
 
 [[port_profile.self-boot.slot_layout]]
 target = "agent"
@@ -655,10 +667,18 @@ dagon-remove = true
 [[port_profile.self-boot.slot_layout]]
 target = "bootcore"
 slot = "a"
-partition = "factory"
+partition = "core_a"
 start = 0x1_0000
-capacity = 0x10_0000
+capacity = 0x8_0000
 header = { detached = 0x71_2000 }
+
+[[port_profile.self-boot.slot_layout]]
+target = "bootcore"
+slot = "b"
+partition = "core_b"
+start = 0x9_0000
+capacity = 0x8_0000
+header = { detached = 0x71_3000 }
 
 # A first write builds stage0 and the boot core from this package; the
 # board's recovery agent has no slot here.

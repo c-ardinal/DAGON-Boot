@@ -31,6 +31,8 @@ use crate::scaffold::Want;
 /// The stage0 part (the layout's `stage0` region); every other part is
 /// the boot image of the first install.
 const STAGE0: &str = "stage0";
+/// The part name of an MCU's boot core.
+const BOOTCORE_PART: &str = "bootcore";
 
 /// A DAGON firmware part built from the project's DAGON source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -484,7 +486,7 @@ fn inputs(
     let source = in_source.then_some(root.as_path());
     build_app(cfg, node, fw_key, source, paths, log, cancel)?;
     let stage0 = built.iter().find(|p| p.0 == STAGE0).map(|p| p.1.clone());
-    let (version, bootcore_version) = first_versions(cfg, node)?;
+    let (version, bootcore_version) = first_versions(cfg, reg, n)?;
     Ok(ProvisionInputs {
         stage0,
         // The boot core, or the agent that stands where it is.
@@ -501,18 +503,70 @@ fn inputs(
     })
 }
 
-/// The versions a first write signs node `node` with: its crate's Cargo.toml
-/// `version`, and its boot crate's for its boot core (none without a boot
-/// crate: an MCU without one has no boot core of its own).
-fn first_versions(cfg: &Config, node: &str) -> Result<(String, Option<String>), String> {
-    let app = crate::srcver::app_version(cfg, node, None)?;
-    let boot = cfg.base.join(crate::extgen::BOOT_CRATES).join(node);
-    let core = boot
-        .join("Cargo.toml")
-        .is_file()
-        .then(|| crate::srcver::crate_version(&boot))
+/// The versions a first write signs node `n` with: its crate's Cargo.toml
+/// `version`, and for its boot core the version of the package it builds
+/// from ([`core_source`]; none for an MCU without a boot core of its own).
+fn first_versions(
+    cfg: &Config,
+    reg: &Registry,
+    n: &dagon_topology::schema::Node,
+) -> Result<(String, Option<String>), String> {
+    let app = crate::srcver::app_version(cfg, &n.id, None)?;
+    let core = core_source(cfg, reg, n)?
+        .map(|c| crate::srcver::crate_version(c.dir()))
         .transpose()?;
     Ok((app.to_string(), core.map(|v| v.to_string())))
+}
+
+/// The package node `n`'s boot core builds from.
+pub(crate) enum CoreSource {
+    /// The node's boot crate (`boot/<id>/`), linking a boot core library.
+    Crate(PathBuf),
+    /// A standalone boot core package of the DAGON source, the MCU
+    /// definition's `bootcore` part.
+    Standalone(PathBuf),
+}
+
+impl CoreSource {
+    pub(crate) fn dir(&self) -> &Path {
+        match self {
+            CoreSource::Crate(d) | CoreSource::Standalone(d) => d,
+        }
+    }
+}
+
+/// Where node `n`'s boot core builds from: its boot crate when `dagon gen`
+/// wrote one, else the standalone package of its MCU's `bootcore` part;
+/// none for an MCU that keeps no boot core slots.
+pub(crate) fn core_source(
+    cfg: &Config,
+    reg: &Registry,
+    n: &dagon_topology::schema::Node,
+) -> Result<Option<CoreSource>, String> {
+    let boot = cfg.base.join(crate::extgen::BOOT_CRATES).join(&n.id);
+    if boot.join("Cargo.toml").is_file() {
+        return Ok(Some(CoreSource::Crate(boot)));
+    }
+    let has_cores = crate::values::slot_letters().any(|c| {
+        dagon_sign::image::slot_with(
+            reg,
+            &n.mcu,
+            dagon_format::header::image_kind::BOOTCORE,
+            crate::values::binding_of(c),
+        )
+        .is_some()
+    });
+    if !has_cores {
+        return Ok(None);
+    }
+    let root = source_root(cfg)?;
+    for part in parts(reg, &n.mcu, n.board.as_deref()) {
+        let dir = part_dir(&root, &part)?;
+        if part.name == BOOTCORE_PART && !boot_library(&dir)? {
+            return Ok(Some(CoreSource::Standalone(dir)));
+        }
+    }
+    Ok(None)
 }
 
 /// Builds `node`'s app with the firmware key (`source`: the DAGON source
@@ -654,13 +708,8 @@ pub(crate) fn build_core_slots(
     if slots.is_empty() {
         return Ok(Vec::new());
     }
-    let crate_dir = cfg.base.join(crate::extgen::BOOT_CRATES).join(&n.id);
-    let parts = parts(reg, &n.mcu, n.board.as_deref());
-    if !crate_dir.join("Cargo.toml").is_file() && !core_is_library(&source_root(cfg)?, &parts)? {
-        return Err(format!(
-            "{}: the boot core of {} is a standalone package; only the first write (`dagon flash {}`) writes it",
-            n.id, n.mcu, n.id
-        ));
+    if let Some(CoreSource::Standalone(dir)) = core_source(cfg, reg, n)? {
+        return standalone_core(cfg, n, &dir, hex, &slots, log, cancel);
     }
     let dir = boot_crate(cfg, n)?;
     // One target folder for the slots: cargo keeps the builds apart by
@@ -687,6 +736,39 @@ pub(crate) fn build_core_slots(
         out.push((slot, elf));
     }
     Ok(out)
+}
+
+/// A standalone boot core (package `dir`) for each of `slots`: one build,
+/// as the first write builds it (the node's definitions, its tag), for
+/// every slot (its stage0 copies the core into RAM, so the image runs from
+/// either). The node's own boot features apply; no slot links apart.
+fn standalone_core(
+    cfg: &Config,
+    n: &dagon_topology::schema::Node,
+    dir: &Path,
+    hex: &str,
+    slots: &[(char, Vec<String>)],
+    log: &mut dyn FnMut(&str),
+    cancel: &AtomicBool,
+) -> Result<nodebuild::SlotElfs, String> {
+    let folder = nodebuild::definition_folder(&cfg.base, &n.id)?;
+    log(&format!("{}: building the boot core", n.id));
+    let exe = nodebuild::cargo_build(
+        dir,
+        &nodebuild::package_name(dir)?,
+        &core_features(cfg, &n.id, false),
+        Some(&cfg.base.join("out/flash/target").join(BOOTCORE_PART)),
+        nodebuild::FirmwareEnv {
+            pubkey_hex: Some(hex),
+            target_tag: Some(&n.tag),
+            boot_crate: Some(&folder),
+            link_baud: None,
+        },
+        log,
+        cancel,
+    )?;
+    let elf = std::fs::read(&exe).map_err(|e| format!("{}: {e}", exe.display()))?;
+    Ok(slots.iter().map(|(c, _)| (*c, elf.clone())).collect())
 }
 
 /// The features node `id`'s boot core builds with for a release.
@@ -1300,15 +1382,23 @@ mod tests {
                 },
             );
         }
+        let reg = &crate::defs::registry_at(&cfg, Some(&here())).unwrap();
+        let t = dagon_topology::parse_str(YAML).unwrap();
+        let node = |id: &str| dagon_topology::schema::Node {
+            id: id.into(),
+            ..t.node(if id == "nope" { "seg" } else { id })
+                .unwrap()
+                .clone()
+        };
         assert_eq!(
-            first_versions(&cfg, "seg").unwrap(),
+            first_versions(&cfg, reg, &node("seg")).unwrap(),
             ("0.1.0".to_string(), Some("0.2.0".to_string()))
         );
         assert_eq!(
-            first_versions(&cfg, "watch").unwrap(),
+            first_versions(&cfg, reg, &node("watch")).unwrap(),
             ("0.3.0".to_string(), None)
         );
-        assert!(first_versions(&cfg, "nope").is_err());
+        assert!(first_versions(&cfg, reg, &node("nope")).is_err());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1684,7 +1774,7 @@ mod tests {
 
     /// On the ESP32-S3's `self-boot` port the boot core is a standalone
     /// package: stage0 and it build from the node's definitions with no
-    /// boot crate, and a release does not build it (the first write does).
+    /// boot crate, and a release builds it from that package.
     #[test]
     fn a_standalone_boot_core_builds_without_a_boot_crate() {
         let (cfg, t) = area("watch-self-boot");
@@ -1706,9 +1796,11 @@ mod tests {
             let dir = part_dir(&here(), p).unwrap();
             assert_eq!(part_folder(&cfg, watch, p, &dir, false).unwrap(), folder);
         }
-        let err = build_core_slots(&cfg, reg, watch, "00", &mut |_| {}, &AtomicBool::new(false))
-            .unwrap_err();
-        assert!(err.contains("only the first write"), "{err}");
+        // A release builds it from that package, as the first write does.
+        let Some(CoreSource::Standalone(dir)) = core_source(&cfg, reg, watch).unwrap() else {
+            panic!("no standalone boot core");
+        };
+        assert_eq!(dir, here().join("targets/mcu/esp32s3/bootcore"));
         let _ = std::fs::remove_dir_all(&cfg.base);
     }
 

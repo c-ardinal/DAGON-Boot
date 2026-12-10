@@ -25,7 +25,20 @@ pub struct Partition {
 }
 
 pub const OTADATA: Partition = named("otadata");
+#[cfg(not(core_slot_bootcore))]
 pub const FACTORY: Partition = named("factory");
+/// On the stage0 port (`self-boot`) the factory span holds the two boot
+/// core slots, `core_a` and `core_b`, one after the other.
+#[cfg(core_slot_bootcore)]
+pub const FACTORY: Partition = {
+    let (a, b) = (named("core_a"), named("core_b"));
+    assert!(a.offset + a.size == b.offset, "core_b follows core_a");
+    Partition {
+        name: "factory",
+        size: a.size + b.size,
+        ..a
+    }
+};
 pub const OTA_0: Partition = named("ota_0");
 pub const OTA_1: Partition = named("ota_1");
 /// Custom data partition: detached image headers.
@@ -34,7 +47,7 @@ pub const DAGON: Partition = named("dagon");
 /// Every partition in table order.
 pub const PARTITIONS: [Partition; crate::PARTITION_TABLE.len()] = {
     let t = &crate::PARTITION_TABLE;
-    let mut out = [named("factory"); crate::PARTITION_TABLE.len()];
+    let mut out = [row(0); crate::PARTITION_TABLE.len()];
     let mut i = 0;
     while i < t.len() {
         out[i] = row(i);
@@ -79,7 +92,7 @@ const fn named(name: &str) -> Partition {
         i += 1;
     }
     panic!(
-        "the partition table lacks a partition DAGON uses (otadata, factory, ota_0, ota_1, dagon)"
+        "the partition table lacks a partition DAGON uses (otadata, factory or core_a and core_b, ota_0, ota_1, dagon)"
     )
 }
 

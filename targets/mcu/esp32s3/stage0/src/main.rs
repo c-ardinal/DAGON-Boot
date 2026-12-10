@@ -153,6 +153,10 @@ pub extern "C" fn stage0_start() -> ! {
                 .enumerate()
                 .for_each(|(i, w)| write_cell(i, w));
             let period = s.trial.then_some(TRIAL_WDT_MS);
+            // SAFETY: a retained RTC memory word, written as a word.
+            unsafe {
+                core::ptr::write_volatile(layout::STARTED_CORE as *mut u32, u32::from(s.slot))
+            };
             let _ = run(&mut f, layout::CORE_PLACES[usize::from(s.slot)], period);
             // Signed, yet no ESP image stage0 may load. On trial the start
             // is counted: a reset ends the trial at the confirmed core.

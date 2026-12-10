@@ -21,11 +21,12 @@ use crate::slots;
 use dagon_core::boot::{places, Place};
 use dagon_core::log::LogLayout;
 
-/// The boot core: the factory partition, its header detached into the
-/// dagon partition (the definition's `bootcore` slot on the stage0 port,
-/// its `agent` slot on the ESP-IDF one: one place in both).
+/// The boot core slots, A first, each header detached into the dagon
+/// partition: the definition's `bootcore` slots on the stage0 port (A and
+/// B in its own partition table), its `agent` slot (factory) on the
+/// ESP-IDF one.
 #[cfg(core_slot_bootcore)]
-pub static CORE_PLACES: [Place; 1] = places(slots::BOOTCORE_PLACES);
+pub static CORE_PLACES: [Place; slots::BOOTCORE_PLACES.len()] = places(slots::BOOTCORE_PLACES);
 #[cfg(not(core_slot_bootcore))]
 pub static CORE_PLACES: [Place; 1] = places(slots::AGENT_PLACES);
 
@@ -55,8 +56,14 @@ pub const CELL: [u32; 2] = [0x5000_1FF8, 0x5000_1FFC];
 /// across its request for the app ([`crate::reset`]).
 pub const CAUSE: u32 = crate::reset::CARRIED_CAUSE;
 
-/// What no app segment may load over: the carried cause and the cell.
-pub const KEPT: (u32, u32) = (CAUSE, CELL[1] + 4);
+/// The word below the carried cause in which stage0 tells the boot core
+/// which of its slots it runs from (the core runs from RAM, so its address
+/// does not tell): the slot number, written before every start of a core.
+pub const STARTED_CORE: u32 = CAUSE - 4;
+
+/// What no app segment may load over: the started core's slot, the
+/// carried cause and the cell.
+pub const KEPT: (u32, u32) = (STARTED_CORE, CELL[1] + 4);
 
 /// The ESP32-S3 under stage0 as the shared state-log store
 /// (`dagon_node::log_store`) takes it: the boot core's and an app's under

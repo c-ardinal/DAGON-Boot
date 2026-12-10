@@ -868,10 +868,11 @@ fn sign_nodes(
     Ok(json!({ "images": out }))
 }
 
-/// Node `node`'s boot core, built from its boot crate (as `dagon deploy`
-/// does) and signed as the boot crate's Cargo.toml version, for every boot
-/// core slot its MCU declares; none without a boot crate. The node writes it
-/// only when that version differs from the boot core it runs.
+/// Node `node`'s boot core, built from its package (`flash::core_source`:
+/// its boot crate or its MCU's standalone boot core, as `dagon deploy`
+/// does) and signed as that package's Cargo.toml version, for every boot
+/// core slot its MCU declares; none without such a package. The node
+/// writes it only when that version differs from the boot core it runs.
 fn sign_cores(
     cfg: &Config,
     reg: &Registry,
@@ -881,15 +882,14 @@ fn sign_cores(
     log: &mut dyn FnMut(&str),
     cancel: &AtomicBool,
 ) -> Result<Vec<(char, Vec<u8>)>, String> {
-    let dir = cfg.base.join(crate::extgen::BOOT_CRATES).join(node);
     let Some(n) = t.node(node) else {
         return Ok(Vec::new());
     };
-    if !dir.join("Cargo.toml").is_file() {
+    let Some(source) = crate::flash::core_source(cfg, reg, n)? else {
         return Ok(Vec::new());
-    }
+    };
     let opts = SignOpts {
-        version: crate::srcver::crate_version(&dir)?,
+        version: crate::srcver::crate_version(source.dir())?,
         release_seq: 1,
         min_bootcore: Default::default(),
         proto: 1,

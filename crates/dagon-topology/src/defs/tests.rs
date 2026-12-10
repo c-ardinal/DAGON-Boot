@@ -899,7 +899,11 @@ fn the_flash_write_facts_are_required_keys() {
     {
         let text = std::fs::read_to_string(dir.join(super::load::MCU_FILE)).unwrap();
         let csv = std::fs::read_to_string(dir.join("partitions.csv")).unwrap_or_default();
-        let files = [("partitions.csv", csv.as_str())];
+        let own = std::fs::read_to_string(dir.join(SELF_BOOT_CSV)).unwrap_or_default();
+        let files = [
+            ("partitions.csv", csv.as_str()),
+            (SELF_BOOT_CSV, own.as_str()),
+        ];
         let m = parse_mcu_text(&text, &files).unwrap();
         let mut keys = vec!["write_unit", "erased_value"];
         if m.stage0.is_some() {
@@ -1038,6 +1042,7 @@ fn referenced_files_exist_and_stay_inside_the_package() {
         include_str!("../../../../targets/mcu/esp32s3/partitions.csv"),
     );
     write(&pkg.join("vendor/SHA256SUMS"), "");
+    write(&pkg.join(SELF_BOOT_CSV), SELF_BOOT_TABLE);
     // The self-boot profile's parts build from these package folders.
     for sub in ["stage0", "bootcore"] {
         std::fs::create_dir_all(pkg.join(sub)).unwrap();
@@ -1321,6 +1326,7 @@ fn a_projects_file_names_and_csv_fields_are_scrubbed_and_still_load() {
     let pkg = dir.join("m");
     write(&pkg.join("vendor/bootloader.bin"), "x");
     write(&pkg.join("vendor/SHA256SUMS"), "x");
+    write(&pkg.join(SELF_BOOT_CSV), SELF_BOOT_TABLE);
     for sub in ["stage0", "bootcore"] {
         std::fs::create_dir_all(pkg.join(sub)).unwrap();
     }
@@ -1547,3 +1553,8 @@ fn a_board_added_in_an_earlier_folder_changes_no_default_and_no_check() {
         .all(|r| *r != "V-06"));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The partition table of the ESP32-S3's self-boot port profile.
+const SELF_BOOT_CSV: &str = "partitions-self-boot.csv";
+const SELF_BOOT_TABLE: &str =
+    include_str!("../../../../targets/mcu/esp32s3/partitions-self-boot.csv");

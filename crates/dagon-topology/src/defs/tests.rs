@@ -1038,6 +1038,10 @@ fn referenced_files_exist_and_stay_inside_the_package() {
         include_str!("../../../../targets/mcu/esp32s3/partitions.csv"),
     );
     write(&pkg.join("vendor/SHA256SUMS"), "");
+    // The self-boot profile's parts build from these package folders.
+    for sub in ["stage0", "bootcore"] {
+        std::fs::create_dir_all(pkg.join(sub)).unwrap();
+    }
     let e = parse_mcu_dir(&pkg).unwrap_err().to_string();
     assert!(e.contains("'vendor/bootloader.bin' is not a file"), "{e}");
     write(&pkg.join("vendor/bootloader.bin"), "");
@@ -1317,6 +1321,9 @@ fn a_projects_file_names_and_csv_fields_are_scrubbed_and_still_load() {
     let pkg = dir.join("m");
     write(&pkg.join("vendor/bootloader.bin"), "x");
     write(&pkg.join("vendor/SHA256SUMS"), "x");
+    for sub in ["stage0", "bootcore"] {
+        std::fs::create_dir_all(pkg.join(sub)).unwrap();
+    }
     let long = "y".repeat(41);
     // Padded fields (tabs and spaces), an over-long padded one, a token.
     let csv = format!(

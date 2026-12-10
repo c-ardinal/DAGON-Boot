@@ -42,3 +42,10 @@ pub static APP_LOG: LogLayout = LogLayout {
 /// The retained cell: the last two words of RTC slow memory (8 KiB from
 /// 0x5000_0000), kept across a main system reset.
 pub const CELL: [u32; 2] = [0x5000_1FF8, 0x5000_1FFC];
+
+/// The word below the cell in which the boot core carries the reset cause
+/// across its request for the app (`dagon_mcu_esp32s3::reset`).
+pub const CAUSE: u32 = dagon_mcu_esp32s3::reset::CARRIED_CAUSE;
+
+/// What no app segment may load over: the carried cause and the cell.
+pub const KEPT: (u32, u32) = (CAUSE, CELL[1] + 4);

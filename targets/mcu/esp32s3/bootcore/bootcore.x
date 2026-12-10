@@ -53,6 +53,7 @@ esp_rom_spiflash_erase_sector = 0x400009fc;
 esp_rom_spiflash_unlock = 0x40000a2c;
 spi_flash_attach = 0x40000aec;
 software_reset = 0x400006d8;
+rtc_get_reset_reason = 0x4000057c;
 ets_get_cpu_frequency = 0x40001a40;
 ets_sha_enable = 0x40001cec;
 ets_sha_disable = 0x40001cf8;

@@ -2,11 +2,7 @@
 
 use dagon_events::Clock;
 use dagon_port::{Reset, ResetCause, Watchdog};
-use esp_hal::{
-    peripherals::LPWR,
-    rtc_cntl::{Rwdt, SocResetReason},
-    time::Instant,
-};
+use esp_hal::{peripherals::LPWR, rtc_cntl::Rwdt, time::Instant};
 
 /// Milliseconds since boot, wrapping (the frame cutter's time base, and
 /// that of the liveness deadlines).
@@ -78,17 +74,7 @@ impl Reset for EspReset {
     }
 
     fn reset_cause(&self) -> ResetCause {
-        use SocResetReason::*;
-        match esp_hal::system::reset_reason() {
-            Some(ChipPowerOn | SysBrownOut | CorePwrGlitch) => ResetCause::PowerOn,
-            Some(
-                CoreMwdt0 | CoreMwdt1 | CoreRtcWdt | CpuMwdt0 | CpuMwdt1 | CpuRtcWdt | SysRtcWdt
-                | SysSuperWdt,
-            ) => ResetCause::Watchdog,
-            Some(CoreSw | CpuSw) => ResetCause::Software,
-            // Reset requested by the host over USB (espflash, monitor).
-            Some(CoreUsbUart | CoreUsbJtag) => ResetCause::Pin,
-            _ => ResetCause::Unknown,
-        }
+        let code = esp_hal::system::reset_reason().map_or(0, |r| r as u32);
+        crate::reset::cause_of(code)
     }
 }

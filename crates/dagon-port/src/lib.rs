@@ -230,6 +230,20 @@ impl ResetCause {
             ResetCause::Unknown => c::UNKNOWN,
         }
     }
+
+    /// The cause with STATUS `reset_cause` code `code` ([`ResetCause::code`]);
+    /// `None` for a code no cause has.
+    pub const fn from_code(code: u8) -> Option<ResetCause> {
+        use dagon_proto::payload::reset_cause as c;
+        match code {
+            c::POWER_ON => Some(ResetCause::PowerOn),
+            c::WATCHDOG => Some(ResetCause::Watchdog),
+            c::SOFTWARE => Some(ResetCause::Software),
+            c::PIN => Some(ResetCause::Pin),
+            c::UNKNOWN => Some(ResetCause::Unknown),
+            _ => None,
+        }
+    }
 }
 
 pub trait Reset {
@@ -452,6 +466,16 @@ mod tests {
             assert_eq!(LinkKind::from_name(k.name()), Some(*k));
         }
         assert_eq!(LinkKind::from_name("usb"), None);
+    }
+
+    #[test]
+    fn reset_cause_codes_round_trip() {
+        use ResetCause::*;
+        for c in [PowerOn, Watchdog, Software, Pin, Unknown] {
+            assert_eq!(ResetCause::from_code(c.code()), Some(c));
+        }
+        let none = dagon_proto::payload::reset_cause::NONE;
+        assert_eq!(ResetCause::from_code(none), None);
     }
 
     /// Polls a future that never waits.

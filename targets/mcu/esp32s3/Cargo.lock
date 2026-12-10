@@ -302,6 +302,7 @@ dependencies = [
  "critical-section",
  "dagon-agent",
  "dagon-conform",
+ "dagon-core",
  "dagon-ed25519",
  "dagon-events",
  "dagon-format",

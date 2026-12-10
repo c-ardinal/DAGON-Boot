@@ -21,6 +21,11 @@
 //! stage0's verifier under the key built in. After REBOOT, or update mode's
 //! 60 s without a request, the core resets without a request, so the next
 //! start opens the window again and then asks for the app.
+//!
+//! Its session reports the reset that started it: the chip's cause, or
+//! the cause a request for the app carried when stage0 started no app
+//! (`dagon_node::handed::take_cause`). Before it asks for the app, it
+//! carries that cause in `layout::CAUSE` for the app to report.
 #![no_std]
 #![no_main]
 #![feature(asm_experimental_arch)]
@@ -50,9 +55,9 @@ use dagon_ed25519::Ed25519Small;
 use dagon_events::{compose, Bounds, Composed, Layer, Nop, Published, Watchdog};
 use dagon_format::header::port_kind;
 use dagon_mcu_esp32s3::{MCU_ID, PUBKEY, TRIAL_ATTEMPTS, TRIAL_WDT_MS};
-use dagon_node::handed::{begin, CellIo, Logs, Next, Window};
+use dagon_node::handed::{begin, carry, take_cause, CellIo, Logs, Next, Window};
 use dagon_node::log_store::{LogMcu, LogStore};
-use dagon_port::{Flash, FlashError, FlashRegion};
+use dagon_port::{Flash, FlashError, FlashRegion, ResetCause};
 use dagon_proto::max_payload;
 use dagon_proto::payload::role;
 use flash::RomFlash;
@@ -153,6 +158,16 @@ fn write_cell(i: usize, w: u32) {
     unsafe { core::ptr::write_volatile(layout::CELL[i] as *mut u32, w) }
 }
 
+fn read_cause() -> u32 {
+    // SAFETY: a retained RTC memory word, read as a word.
+    unsafe { core::ptr::read_volatile(layout::CAUSE as *const u32) }
+}
+
+fn write_cause(w: u32) {
+    // SAFETY: as above, written as a word.
+    unsafe { core::ptr::write_volatile(layout::CAUSE as *mut u32, w) }
+}
+
 fn reset() -> ! {
     // SAFETY: the ROM's reset of the main system (the cell kept).
     unsafe { rom::software_reset() }
@@ -172,6 +187,9 @@ pub extern "C" fn core_start() -> ! {
     }
     // The core's own run is timed like an image on trial.
     wdt::arm(TRIAL_WDT_MS);
+    // SAFETY: a ROM function reading the reset state register.
+    let chip = dagon_mcu_esp32s3::reset::cause_of(unsafe { rom::rtc_get_reset_reason(0) });
+    let cause = take_cause(chip, read_cause, write_cause);
     flash::attach();
     let mut f = RomFlash;
     let mut clock = Cycles::new();
@@ -212,9 +230,13 @@ pub extern "C" fn core_start() -> ! {
     );
     let (entry, stay) = match next {
         Next::Serve(entry, stay) => (entry, stay),
-        Next::AskForApp | Next::Reset => reset(),
+        Next::AskForApp => {
+            write_cause(carry(cause));
+            reset()
+        }
+        Next::Reset => reset(),
     };
-    let Some(agent) = session(Fed(f), entry) else {
+    let Some(agent) = session(Fed(f), entry, cause) else {
         reset()
     };
     serve_in(
@@ -231,8 +253,9 @@ pub extern "C" fn core_start() -> ! {
 
 /// The boot core's session in `entry`'s mode over the app log and slots,
 /// the log created empty when neither face is valid (so recovery mode can
-/// write the app); `None` on a flash error.
-fn session(flash: Fed, entry: Entry) -> Option<&'static mut Session> {
+/// write the app), reporting `cause` as the reset that started the core;
+/// `None` on a flash error.
+fn session(flash: Fed, entry: Entry, cause: ResetCause) -> Option<&'static mut Session> {
     static mut EVENTS: MaybeUninit<Published<(), 4>> = MaybeUninit::uninit();
     static mut AGENT: MaybeUninit<Session> = MaybeUninit::uninit();
     let store = LogStore::load_or_create(
@@ -261,7 +284,8 @@ fn session(flash: Fed, entry: Entry) -> Option<&'static mut Session> {
         max_payload: max_payload::UART as u16,
         trial_attempts: TRIAL_ATTEMPTS,
     };
-    let agent = Agent::for_writer(cfg, VERIFIER, store, chain);
+    let mut agent = Agent::for_writer(cfg, VERIFIER, store, chain);
+    agent.note_reset(cause);
     // SAFETY: as above.
     Some(unsafe { (*slot).write(agent) })
 }

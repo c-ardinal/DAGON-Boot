@@ -55,7 +55,6 @@ const VALUE_VALID: u32 = 1 << 29;
 
 extern "C" {
     fn ets_get_cpu_frequency() -> u32;
-    fn rtc_get_reset_reason(cpu: u32) -> u32;
 }
 
 fn ccount() -> u32 {
@@ -157,7 +156,7 @@ pub fn end(b: &Begun, s: &Spent, path: u32) {
     let (vc, vn) = s.verify.get();
     let (hc, hb) = s.hash.get();
     // SAFETY: ROM functions without arguments to check.
-    let (mhz, reset) = unsafe { (ets_get_cpu_frequency(), rtc_get_reset_reason(0)) };
+    let (mhz, reset) = unsafe { (ets_get_cpu_frequency(), crate::rom::rtc_get_reset_reason(0)) };
     let words = [
         mhz,
         reset,

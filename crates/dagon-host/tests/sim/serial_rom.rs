@@ -32,11 +32,13 @@ fn sim_map() -> SerialRomMap {
     SerialRomMap {
         mcu_id: image::mcu_id_of("esp32s3").unwrap(),
         flash_bytes: 0x100_0000,
-        agent: RomSlot {
+        kind: image_kind::AGENT,
+        slot: RomSlot {
             header: base,
             load: base + HEADER_SIZE as u32,
             max_payload: len - HEADER_SIZE as u32,
         },
+        log: None,
     }
 }
 
@@ -242,30 +244,120 @@ fn the_definitions_map_writes_the_header_last() {
     assert_eq!(maps.len(), 1, "{maps:?}");
     let map = maps[0];
     assert_eq!(
-        (
-            map.mcu_id,
-            map.flash_bytes,
-            map.agent.load,
-            map.agent.header
-        ),
+        (map.mcu_id, map.flash_bytes, map.slot.load, map.slot.header),
         (esp, 0x100_0000, 0x1_0000, 0x71_2000)
     );
     let img = agent(V2, 5000);
     let topo = topology(SAMPLE);
     let view = dagon_format::topology::TopologyView::parse(&topo).unwrap();
     let watch = view.node(usize::from(WATCH));
-    assert!(serial_rom::check_agent(&img, &dagon_sim::sample::PUBKEY, &map, &watch).is_ok());
-    let regions = serial_rom::regions(&img, &map);
+    assert!(serial_rom::check_image(&img, &dagon_sim::sample::PUBKEY, &map, &watch).is_ok());
+    let regions = serial_rom::regions(&img, &map, None);
     let at: Vec<(u32, usize)> = regions.iter().map(|r| (r.addr, r.data.len())).collect();
     assert_eq!(at, [(0x1_0000, 5000), (0x71_2000, HEADER_SIZE)]);
     // The simulated layout's header sits right before its body: one region.
-    let one = serial_rom::regions(&img, &sim_map());
+    let one = serial_rom::regions(&img, &sim_map(), None);
     assert_eq!(
         (one.len(), one[0].addr, one[0].data.len()),
-        (1, sim_map().agent.header, img.len())
+        (1, sim_map().slot.header, img.len())
     );
 
     // The link to the watch names the method; no link to the seg does.
     assert_eq!(serial_rom::enter_method(&view, WATCH), Some(1));
     assert_eq!(serial_rom::enter_method(&view, SEG), None);
+}
+
+/// On the ESP32-S3's `self-boot` port (DAGON's own stage0, no agent) the
+/// serial ROM path writes the boot core in slot A, then its state log:
+/// face B blanked, then face A afresh with slot A confirmed, so stage0
+/// starts the boot core written.
+#[test]
+fn on_the_self_boot_port_the_boot_core_and_its_log_are_written() {
+    use dagon_format::statelog::{self, kind, FaceHeader, Record};
+    use dagon_topology::defs::{Registry, Source};
+    let dir = std::env::temp_dir().join(format!("dagon-host-rom-self-boot-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let toml = dir.join("dagon.toml");
+    std::fs::write(
+        &toml,
+        "format = 1\n[mcu_override.esp32s3]\nport = \"self-boot\"\n",
+    )
+    .unwrap();
+    let reg = Registry::load(&[Source::Project(&toml)]).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let maps = serial_rom::serial_rom_maps(&reg);
+    assert_eq!(maps.len(), 1, "{maps:?}");
+    let map = maps[0];
+    assert_eq!(
+        (map.kind, map.slot.load, map.slot.header),
+        (image_kind::BOOTCORE, 0x1_0000, 0x71_2000)
+    );
+    let log = map.log.unwrap();
+    assert_eq!((log.faces, log.face_size), ([0x71_4000, 0x71_6000], 0x2000));
+
+    let core = |slot: u8| {
+        let (flags, caps) = image::default_bits(image_kind::BOOTCORE);
+        let spec = ImageSpec {
+            image_kind: image_kind::BOOTCORE,
+            port_kind: image::port_kind_of("vendor-stage2").unwrap(),
+            mcu_id: image::mcu_id_of("esp32s3").unwrap(),
+            slot: image::slot_with(&reg, "esp32s3", image_kind::BOOTCORE, slot).unwrap(),
+            version: V2,
+            build_flags: flags,
+            release_seq: 1,
+            min_bootcore_version: Version::new(1, 0, 0),
+            target_tag: target_tag("watch-s3"),
+            proto_version: 1,
+            capabilities: caps,
+        };
+        sign_image(&spec, &[0x5A; 3000], &key()).unwrap()
+    };
+    let topo = topology(SAMPLE);
+    let view = dagon_format::topology::TopologyView::parse(&topo).unwrap();
+    let watch = view.node(usize::from(WATCH));
+    let a = core(0);
+    let check = |img: &[u8]| serial_rom::check_image(img, &dagon_sim::sample::PUBKEY, &map, &watch);
+    assert!(check(&a).is_ok());
+    // Stage0 starts a boot core only from the slot its header names.
+    assert!(check(&core(1)).is_err());
+    // Nor is the recovery agent what this port rewrites.
+    assert!(check(&agent(V2, 3000)).is_err());
+
+    let faces = serial_rom::log_faces(&a, &map).unwrap().unwrap();
+    let regions = serial_rom::regions(&a, &map, Some(&faces));
+    let at: Vec<(u32, usize)> = regions.iter().map(|r| (r.addr, r.data.len())).collect();
+    assert_eq!(
+        at,
+        [
+            (0x1_0000, 3000),
+            (0x71_2000, HEADER_SIZE),
+            (0x71_6000, 0x2000),
+            (0x71_4000, 0x2000)
+        ]
+    );
+    assert!(faces[0].iter().all(|&b| b == 0xFF));
+    let face = &faces[1];
+    let head = FaceHeader::parse(face[..statelog::FACE_HEADER_SIZE].try_into().unwrap()).unwrap();
+    assert_eq!(head.generation, 1);
+    let at = statelog::FACE_HEADER_SIZE;
+    let records: Vec<Record> = (0..2)
+        .map(|i| {
+            let r = &face[at + i * statelog::RECORD_SIZE..][..statelog::RECORD_SIZE];
+            Record::parse(r.try_into().unwrap()).unwrap()
+        })
+        .collect();
+    assert_eq!(
+        records
+            .iter()
+            .map(|r| (r.kind, r.target, r.slot, r.version))
+            .collect::<Vec<_>>(),
+        [
+            (kind::PROVISION, statelog::target::BOOTCORE, 0, V2),
+            (kind::CONFIRMED, statelog::target::BOOTCORE, 0, V2)
+        ]
+    );
+    // The rest of face A is blank, so no record of the old log is left.
+    assert!(face[at + 2 * statelog::RECORD_SIZE..]
+        .iter()
+        .all(|&b| b == 0xFF));
 }

@@ -1132,7 +1132,8 @@ impl<T: Transport, C: HostClock> Host<T, C> {
     }
 
     /// Rewrites the recovery agent of topology node `node` through its
-    /// ROM serial loader. The node is asked to switch to the loader
+    /// ROM serial loader (on a port with DAGON's own stage0: its boot core
+    /// in slot A and the boot core log, [`SerialRomMap::kind`](crate::serial_rom::SerialRomMap)). The node is asked to switch to the loader
     /// (ENTER_ROM with the method its link names) and the relaying node it
     /// is linked to carries the loader's bytes (UART_RAW): the agent's body,
     /// then its header, each checked by the loader's MD5; then the loader
@@ -1168,7 +1169,8 @@ impl<T: Transport, C: HostClock> Host<T, C> {
             return Err(unreachable);
         };
         let v =
-            serial_rom::check_agent(a.agent, a.pubkey, map, &topo.node(usize::from(node)))?.version;
+            serial_rom::check_image(a.agent, a.pubkey, map, &topo.node(usize::from(node)))?.version;
+        let log = serial_rom::log_faces(a.agent, map)?;
         if !a.confirmed {
             return Err(Error::RomNotConfirmed { node });
         }
@@ -1182,7 +1184,7 @@ impl<T: Transport, C: HostClock> Host<T, C> {
             Err(_) if a.manual_sync_ms == 0 => return Err(unreachable),
             Err(_) => a.manual_sync_ms,
         };
-        let regions = serial_rom::regions(a.agent, map);
+        let regions = serial_rom::regions(a.agent, map, log.as_ref());
         let plan = esp::Plan {
             flash_bytes: map.flash_bytes,
             regions: &regions,

@@ -914,16 +914,33 @@ impl McuDef {
             .find(|s| s.image == kind && matches!(s.binding, Binding::A | Binding::Any))
     }
 
-    /// Whether the recovery agent can be rewritten through this MCU's ROM
+    /// The image the ROM serial loader rewrites to bring a node back: the
+    /// recovery agent (slot A), or, on a port with DAGON's own stage0 and
+    /// no agent, the boot core in slot A (with its state log, so stage0
+    /// starts it).
+    pub fn serial_rom_image(&self) -> Option<(ImageKind, &Slot)> {
+        match self.slot_a(ImageKind::Agent) {
+            Some(s) => Some((ImageKind::Agent, s)),
+            None if self.layout.stage0.is_some() && self.layout.bootcore_log.is_some() => self
+                .slots
+                .iter()
+                .find(|s| s.image == ImageKind::Bootcore && s.binding == Binding::A)
+                .map(|s| (ImageKind::Bootcore, s)),
+            None => None,
+        }
+    }
+
+    /// Whether a node of this MCU can be brought back through its ROM
     /// serial loader with the node's help: its first write goes through
     /// Espressif's ROM loader (`[writer] kind = "espflash"`), its firmware
-    /// takes ENTER_ROM (`[[rom_entry]]`), and it has an agent slot and a
-    /// flash map. The one rule of the host's serial ROM maps.
+    /// takes ENTER_ROM (`[[rom_entry]]`), and it has a flash map and an
+    /// image to rewrite ([`McuDef::serial_rom_image`]). The one rule of the
+    /// host's serial ROM maps and of the `rom-coop` recovery tier.
     pub fn has_serial_rom(&self) -> bool {
         matches!(self.writer, Writer::Espflash { .. })
             && !self.rom_entries.is_empty()
             && !self.flash_maps.is_empty()
-            && self.slot_a(ImageKind::Agent).is_some()
+            && self.serial_rom_image().is_some()
     }
 
     /// Whether a first install can go through this MCU's ROM I2C loader: it

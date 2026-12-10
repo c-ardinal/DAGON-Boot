@@ -1,6 +1,6 @@
 //! ESP32-S3 boot core under DAGON's stage0: the image in the factory
 //! partition that stage0 checks and starts at every reset (the boot core
-//! slot of `qemu_layout`), with the app handed over by reset
+//! slot of stage0's `layout`), with the app handed over by reset
 //! (`dagon_core::bootcore::start_handed`). It runs from RAM, on the ROM's
 //! flash driver and UART0 as the ROM left them, and the RTC watchdog
 //! armed for its own run (the trial period, fed while it waits).
@@ -25,18 +25,12 @@
 #![no_main]
 #![feature(asm_experimental_arch)]
 
-#[cfg(not(feature = "qemu-layout"))]
-compile_error!(
-    "the ESP32-S3 definition gives no stage0 layout yet: \
-     build with the `qemu-layout` feature for the emulator test"
-);
-
 mod clock;
 #[path = "../../stage0/src/flash.rs"]
 mod flash;
-#[path = "../../stage0/src/qemu_layout.rs"]
+#[path = "../../stage0/src/layout.rs"]
 #[allow(dead_code)]
-mod qemu_layout;
+mod layout;
 #[path = "../../stage0/src/rom.rs"]
 #[allow(dead_code)]
 mod rom;
@@ -62,7 +56,6 @@ use dagon_port::{Flash, FlashError, FlashRegion};
 use dagon_proto::max_payload;
 use dagon_proto::payload::role;
 use flash::RomFlash;
-use qemu_layout as layout;
 use uart::Uart0;
 
 include!(concat!(env!("OUT_DIR"), "/window.rs"));
@@ -178,7 +171,7 @@ pub extern "C" fn core_start() -> ! {
         }
     }
     // The core's own run is timed like an image on trial.
-    wdt::arm(TRIAL_WDT_MS, layout::SLOW_HZ);
+    wdt::arm(TRIAL_WDT_MS);
     flash::attach();
     let mut f = RomFlash;
     let mut clock = Cycles::new();

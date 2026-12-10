@@ -6,10 +6,10 @@
 //!
 //! The images come from the CI job `stage0-qemu`, which builds them and
 //! names them here: `DAGON_QEMU` (qemu-system-xtensa), `DAGON_STAGE0_ELF`
-//! (targets/mcu/esp32s3/stage0 with `qemu-layout`, the RFC 8032 test key
+//! (targets/mcu/esp32s3/stage0 with the RFC 8032 test key
 //! and the target tag [`TAG`]), `DAGON_QEMU_CORE_ELF` and
 //! `DAGON_QEMU_APP_ELF` (targets/mcu/esp32s3/stage0-qemu). The layout is
-//! stage0's provisional `qemu_layout`.
+//! stage0's (`targets/mcu/esp32s3/stage0/src/layout.rs`).
 
 use super::*;
 use dagon_format::header::{
@@ -33,7 +33,7 @@ const TEST_SECRET: [u8; 32] = [
     0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19, 0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae, 0x7f, 0x60,
 ];
 const FLASH_BYTES: usize = 16 << 20;
-/// Stage0's `qemu_layout`: the boot core (factory) and APP slot A (ota_0),
+/// Stage0's `layout`: the boot core (factory) and APP slot A (ota_0),
 /// each a detached header and a body, and the two logs' first faces.
 const CORE: (u32, u32) = (0x71_2000, 0x1_0000);
 const APP: (u32, u32) = (0x71_0000, 0x11_0000);

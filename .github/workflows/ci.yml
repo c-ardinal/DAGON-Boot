@@ -409,7 +409,7 @@ jobs:
         run: cargo test -p dagon-ed25519 --test m0_cycles --locked -- --include-ignored --nocapture
 
   # The ESP32-S3 stage0 booted in Espressif's QEMU, built as the
-  # emulator test takes it (the provisional `qemu-layout`, the RFC 8032 test
+  # emulator test takes it (stage0's layout, the RFC 8032 test
   # key, the node tag the test signs for), with a test boot core and a test
   # app (targets/mcu/esp32s3/stage0-qemu): a good app mapped from flash
   # through a PADDING segment, a bad signature, a tampered body, a signed
@@ -467,10 +467,10 @@ jobs:
           DAGON_ALLOW_TEST_KEY: "1"
           DAGON_TARGET_TAG: qemu-node
         run: |
-          (cd targets/mcu/esp32s3/stage0 && cargo build --release --locked --features qemu-layout)
-          (cd targets/mcu/esp32s3/stage0 && cargo build --release --locked --features qemu-layout,measure --target-dir target/measure)
+          (cd targets/mcu/esp32s3/stage0 && cargo build --release --locked)
+          (cd targets/mcu/esp32s3/stage0 && cargo build --release --locked --features measure --target-dir target/measure)
           (cd targets/mcu/esp32s3/stage0-qemu && cargo build --release --locked)
-          (cd targets/mcu/esp32s3/bootcore && cargo build --release --locked --features qemu-layout)
+          (cd targets/mcu/esp32s3/bootcore && cargo build --release --locked)
       - name: Boot in QEMU
         run: |
           out=xtensa-esp32s3-none-elf/release

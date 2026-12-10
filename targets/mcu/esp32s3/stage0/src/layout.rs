@@ -1,9 +1,17 @@
-//! The provisional layout of the QEMU test (feature `qemu-layout`): what
-//! the ESP32-S3 definition does not give yet. Stage0's definition (the
-//! boot core slot, the two logs) and the retained cell's place come
-//! after the hardware run shows which RTC words an app
-//! leaves alone and the RTC slow clock's rate. Until then these values
-//! serve the emulator only, and stage0 builds with no other layout.
+//! Stage0's layout on the ESP32-S3: the boot core slot, the two logs and
+//! the retained cell, shared by stage0, the boot core (../bootcore) and
+//! the emulator test images (../stage0-qemu).
+//!
+//! The places hold on the board (M5StopWatch, samples/hardware-test
+//! esp_stage0.py, PASS, the record in GitHub issue 55): an app started
+//! by stage0 and reset left every word of RTC slow memory below the
+//! record unchanged (`changed 0` over 0x5000_0000..0x5000_1E00 at each
+//! second start; DAGON's own app, samples/esp32s3-app, links nothing
+//! there: its `.rtc_slow.*` sections are empty), and the RTC STORE registers in use at stage0's start
+//! were STORE1 and STORE4, the ROM's (the slow clock calibration and the
+//! boot flags), so the cell lives in RTC slow memory and in no STORE
+//! register. The RTC watchdog's slow clock rate is not fixed here: stage0
+//! takes the ROM's calibration from STORE1 (`wdt::arm`).
 
 use dagon_core::boot::{places, Place};
 use dagon_core::log::LogLayout;
@@ -34,6 +42,3 @@ pub static APP_LOG: LogLayout = LogLayout {
 /// The retained cell: the last two words of RTC slow memory (8 KiB from
 /// 0x5000_0000), kept across a main system reset.
 pub const CELL: [u32; 2] = [0x5000_1FF8, 0x5000_1FFC];
-
-/// The RTC slow clock: RC_SLOW_CLK's nominal rate.
-pub const SLOW_HZ: u32 = 136_000;

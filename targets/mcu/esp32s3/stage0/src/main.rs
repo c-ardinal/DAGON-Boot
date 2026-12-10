@@ -27,25 +27,18 @@
 //! it waits for recovery through the ROM's download mode. It writes no
 //! diagnostic output (the board gives none to stage0).
 //!
-//! The layout comes from `qemu_layout` until the ESP32-S3 definition gives
-//! stage0's: without the `qemu-layout` feature it does not
-//! build.
+//! The places (the boot core slot, the two logs, the retained cell) are
+//! `layout`'s, checked on the board.
 #![no_std]
 #![no_main]
 #![cfg_attr(feature = "measure", feature(asm_experimental_arch))]
 
-#[cfg(not(feature = "qemu-layout"))]
-compile_error!(
-    "the ESP32-S3 definition gives no stage0 layout yet: \
-     build with the `qemu-layout` feature for the emulator test"
-);
-
 mod clock;
 mod flash;
+mod layout;
 mod load;
 #[cfg(feature = "measure")]
 mod measure;
-mod qemu_layout;
 mod rom;
 mod wdt;
 
@@ -55,7 +48,6 @@ use dagon_ed25519::Ed25519Small;
 use dagon_mcu_esp32s3::app_image::Refused;
 use dagon_mcu_esp32s3::{CONFIRMED_WDT_MS, MCU_ID, PUBKEY, TRIAL_ATTEMPTS, TRIAL_WDT_MS};
 use flash::RomFlash;
-use qemu_layout as layout;
 
 /// Stage0's signature verifier, under the key built into its image.
 const VERIFIER: Ed25519Small = Ed25519Small::new(PUBKEY);
@@ -214,7 +206,7 @@ fn run(f: &mut RomFlash, at: Place, period: Option<u32>) -> Refused {
         Err(why) => return why,
     };
     if let Some(ms) = period {
-        wdt::arm(ms, layout::SLOW_HZ);
+        wdt::arm(ms);
     }
     match load::start(f, &p) {
         Ok(never) => match never {},

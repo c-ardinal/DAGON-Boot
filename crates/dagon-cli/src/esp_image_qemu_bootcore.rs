@@ -1,4 +1,4 @@
-//! The ESP32-S3 boot core (targets/mcu/esp32s3/bootcore, `qemu-layout`)
+//! The ESP32-S3 boot core (targets/mcu/esp32s3/bootcore)
 //! behind stage0 in the emulator, talked to over UART0 as a host talks to
 //! a node: a STAY in its listen window keeps it in update mode, the app's
 //! hand-over (an UPDATE_STAY in the app log) does so without a STAY, an

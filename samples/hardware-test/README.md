@@ -646,5 +646,5 @@ ROM then writes on UART0 only (GPIO43 TX, GPIO44 RX), which needs a
 USB-serial adapter. Exit code: 0 PASS, 1 FAIL with the backup back, 2
 the backup could not be written back.
 
-The images carry the RFC 8032 test key and stage0's emulator layout
-(`stage0/src/qemu_layout.rs`), so they serve this run only.
+The images carry the RFC 8032 test key and the test boot core and app
+(`stage0-qemu`), so they serve this run only.

@@ -27,19 +27,24 @@ default; stage0 builds without it and uses the pure modules only.
 from flash 0x0 in place of the ESP-IDF 2nd stage: it checks the boot core
 and the app with the same verifier and decision as the other MCUs
 (`dagon_core::bootcore::start_handed`, the app handed over by reset),
-loads the ESP image (`app_image`) and maps it through the MMU. It is not
-written to nodes yet: its layout (the retained cell, the two logs, the
-RTC slow clock) is the emulator's provisional one (`qemu-layout`) until
-the definition gives stage0's after the hardware measurement (its
-measuring build, feature `measure`, on the M5StopWatch:
-`samples/hardware-test/esp_stage0.py`, README "ESP32-S3 stage0 run"). CI boots it
+loads the ESP image (`app_image`) and maps it through the MMU. Its
+layout (`stage0/src/layout.rs`: the boot core slot, the two logs in the
+dagon partition, the retained cell in the last two words of RTC slow
+memory) was checked on the M5StopWatch by its measuring build (feature
+`measure`, `samples/hardware-test/esp_stage0.py`, README "ESP32-S3
+stage0 run"): an app left RTC slow memory unchanged, and the STORE
+registers in use were the ROM's. The RTC watchdog counts on the ROM's
+slow clock calibration in STORE1 (`rwdt::slow_cal`). It is not written
+to nodes yet: the definition's port stays `vendor-stage2` until the
+app's store runs under stage0 (below) and a rollback passes on the
+board. CI boots it
 in Espressif's QEMU with the test images of `stage0-qemu/`
 (`crates/dagon-cli/src/esp_image_qemu.rs`) and measures it against its
 30 KiB budget (`stage0/budget.toml`, `scripts/stage0_size.py`).
 
 `bootcore/` is the boot core behind that stage0: the image in the factory
 partition that stage0 checks and starts at every reset, with the same
-provisional layout (`qemu-layout`). It runs from RAM on the ROM's flash
+layout. It runs from RAM on the ROM's flash
 driver and UART0. At its start (`dagon_node::handed::begin`) it
 settles its own trial, then serves recovery mode when stage0's decision
 started no app, update mode when the app handed over (an UPDATE_STAY in

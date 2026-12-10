@@ -10,7 +10,7 @@ publish = false
 # trial, serves update mode (a STAY in its listen window on UART0, or the
 # app's hand-over) or recovery mode (stage0's decision started no app),
 # and otherwise asks stage0 for the app by reset
-# (dagon_node::handed), on stage0's layout (../stage0/src/layout.rs).
+# (dagon_node::handed), on stage0's layout (../src/under_stage0.rs).
 # It is not written to nodes yet: like stage0, until the app's store runs
 # under stage0.
 # Firmware clippy runs in CI (scripts/ci_crates.py --firmware-lint).

@@ -38,15 +38,13 @@
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use dagon_port::{SlotStore, StoreError};
+use dagon_port::SlotStore;
 
 use crate::{
     board::{BoardDef, PlainBoard},
-    boot::EspBootSelect,
     flash::EspFlash,
     framer::{INTER_BYTE_TIMEOUT_MS, MAX_UART_FRAME},
     links::{self, Kind},
-    otadata::ENTRY_LEN,
     sys::{EspClock, EspReset, RtcWatchdog},
     CONFIRMED_WDT_MS, TRIAL_WDT_MS,
 };
@@ -57,7 +55,8 @@ use dagon_mcu_common::link::Link as DagonLink;
 pub use dagon_node::hooks::BoardExtension;
 pub use dagon_node::hooks::{always, App, AppEvents, Confirm, NodeChain, SelfCheck};
 use dagon_node::hooks::{node_chain, published, run_start, Events, Taken};
-use dagon_port::{BootSelectV, Recovery, Reset, Watchdog};
+use dagon_port::timeout::EraseRegion;
+use dagon_port::{Recovery, Reset, Watchdog};
 use dagon_proto::payload::SlotState;
 use embassy_executor::{SendSpawner, Spawner};
 use embassy_futures::select::{select4, Either4};
@@ -77,9 +76,16 @@ use static_cell::StaticCell;
 use crate::liveness::{Lease, Liveness, Renewal};
 use crate::rom::{self, RomEntry, Step};
 use crate::serve::{self, Next, Then};
-use crate::store::{EspStore, Otadata};
 use crate::trial::TrialWatchdog;
 use crate::Version;
+#[cfg(not(feature = "stage0"))]
+use crate::{
+    boot::EspBootSelect,
+    otadata::ENTRY_LEN,
+    store::{EspStore, Otadata},
+};
+#[cfg(not(feature = "stage0"))]
+use dagon_port::{BootSelectV, StoreError};
 
 /// Priority of the link executor (the app's tasks run in thread mode, below).
 pub const LINK_PRIORITY: Priority = Priority::Priority2;
@@ -422,10 +428,19 @@ impl crate::store::StoreWatchdog for SharedWdt {
     }
 }
 
+#[cfg(not(feature = "stage0"))]
 type Store = EspStore<EspFlash<'static, 'static>, EspBootSelect<'static, 'static>, SharedWdt>;
+/// Under stage0: the shared log store over stage0's app log and APP slots,
+/// each erase announced to the watchdog.
+#[cfg(feature = "stage0")]
+type Store = dagon_node::log_store::LogStore<
+    crate::under_stage0::Announced<EspFlash<'static, 'static>, SharedWdt>,
+    crate::under_stage0::UnderStage0,
+>;
 /// The session of a node served over [`LINKS`] links, numbered as [`Via`].
 type Node = Agent<Store, NodeChain, Ed25519Compact, dagon_agent::writer::App, LINKS>;
 
+#[cfg(not(feature = "stage0"))]
 impl Otadata for EspBootSelect<'_, '_> {
     fn running(&self) -> u8 {
         self.current_slot()
@@ -522,6 +537,40 @@ struct Link {
     lease: Lease,
 }
 
+/// The slot store over the flash: the otadata store behind the ESP-IDF 2nd
+/// stage.
+#[cfg(not(feature = "stage0"))]
+fn open_store(
+    storage: &'static RefCell<FlashStorage<'static>>,
+    wdt: SharedWdt,
+    regions: &'static [EraseRegion],
+) -> Option<Store> {
+    let boot = EspBootSelect::new(storage).ok()?;
+    Some(EspStore::new(EspFlash::new(storage), boot, wdt, regions))
+}
+
+/// The slot store over the flash: under stage0, stage0's app log and APP
+/// slots, the running slot the one the image was mapped from. REBOOT mode
+/// 1 hands over to the boot core, which receives on UART0.
+#[cfg(feature = "stage0")]
+fn open_store(
+    storage: &'static RefCell<FlashStorage<'static>>,
+    wdt: SharedWdt,
+    regions: &'static [EraseRegion],
+) -> Option<Store> {
+    use crate::under_stage0::{Announced, APP_LOG, APP_PLACES};
+    let running = crate::boot::running_slot(storage).ok()?;
+    let flash = Announced {
+        flash: EspFlash::new(storage),
+        wdt,
+        regions,
+    };
+    let slots = dagon_core::boot::SlotLayout { slots: &APP_PLACES };
+    Store::load(flash, &APP_LOG, slots, regions, running)
+        .ok()
+        .map(|s| s.with_update_mode(true))
+}
+
 fn trying(store: &mut Store) -> bool {
     let st = store.status();
     st.slots
@@ -543,18 +592,12 @@ impl Link {
         let rwdt = RtcWatchdog::new(rtc.rwdt);
 
         let storage = STORAGE.init(RefCell::new(FlashStorage::new(p.flash)));
-        let boot = EspBootSelect::new(storage).ok()?;
         let wdt = WDT.init(RefCell::new(
             TrialWatchdog::new(rwdt, EspClock, CONFIRMED_WDT_MS).with_liveness(liveness),
         ));
         let regions = p.board.erase_regions();
         let lease = liveness.register_preempting()?;
-        let mut store = EspStore::new(
-            EspFlash::new(storage),
-            boot,
-            SharedWdt(wdt, lease.renewal()),
-            regions,
-        );
+        let mut store = open_store(storage, SharedWdt(wdt, lease.renewal()), regions)?;
         let trial = trying(&mut store);
         if trial {
             wdt.borrow_mut().begin_trial();

@@ -153,7 +153,7 @@ fn config(server: &Server) -> Result<Config, String> {
 /// The project of dagon.toml `path`, with the key folders it may take key
 /// files from; with `--key` given at start, that file is its signing key
 /// and its folder (where `dagon key gen` puts the pubkey beside it) a key
-/// folder.
+/// folder, unless the project has a pair of its own ([`signs_for`]).
 /// Its error goes to the page (routes and jobs): the project's folder and
 /// home in it are hidden.
 pub(super) fn config_at(server: &Server, path: Option<&Path>) -> Result<Config, String> {
@@ -165,11 +165,24 @@ pub(super) fn config_at(server: &Server, path: Option<&Path>) -> Result<Config, 
     c.key_roots = super::project::home(server)
         .map(|h| super::project::key_dirs(&h))
         .unwrap_or_default();
-    if let Some(k) = server.signing_key.get() {
+    if let Some(k) = server.signing_key.get().filter(|k| signs_for(&c, k)) {
         c.signing_key = Some(k.clone());
         c.key_roots.extend(k.parent().map(Path::to_path_buf));
     }
     Ok(c)
+}
+
+/// Whether the key `--key` gave at start (`key`) signs for the project of
+/// `cfg`: one that names no pubkey, or whose pubkey is that key's public
+/// half. A project with a pair of its own (one `dagon new` or the page
+/// made in ~/.dagon/keys) keeps it.
+fn signs_for(cfg: &Config, key: &Path) -> bool {
+    let Some(pubkey) = &cfg.pubkey else {
+        return true;
+    };
+    let ours = dagon_sign::load_key_pair(key).map(|k| *k.pk);
+    let theirs = dagon_sign::load_public_key(pubkey);
+    matches!((ours, theirs), (Ok(a), Ok(b)) if a == b)
 }
 
 fn body_json(req: &Request) -> Result<Value, Response> {

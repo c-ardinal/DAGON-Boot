@@ -571,9 +571,11 @@ pub(crate) fn build_parts(
     let node = &n.id;
     let mut built = Vec::new();
     let link_baud = nodebuild::link_baud(cfg, node)?;
-    for part in parts(reg, &n.mcu, n.board.as_deref()) {
+    let parts = parts(reg, &n.mcu, n.board.as_deref());
+    let core_library = core_is_library(root, &parts)?;
+    for part in parts {
         let mut dir = part_dir(root, &part)?;
-        let folder = part_folder(cfg, n, &part, &dir)?;
+        let folder = part_folder(cfg, n, &part, &dir, core_library)?;
         let mut bin = match &part.bin {
             Some(b) => b.clone(),
             None => nodebuild::package_name(&dir)?,
@@ -652,6 +654,14 @@ pub(crate) fn build_core_slots(
     if slots.is_empty() {
         return Ok(Vec::new());
     }
+    let crate_dir = cfg.base.join(crate::extgen::BOOT_CRATES).join(&n.id);
+    let parts = parts(reg, &n.mcu, n.board.as_deref());
+    if !crate_dir.join("Cargo.toml").is_file() && !core_is_library(&source_root(cfg)?, &parts)? {
+        return Err(format!(
+            "{}: the boot core of {} is a standalone package; only the first write (`dagon flash {}`) writes it",
+            n.id, n.mcu, n.id
+        ));
+    }
     let dir = boot_crate(cfg, n)?;
     // One target folder for the slots: cargo keeps the builds apart by
     // their features, so the second slot compiles only what differs.
@@ -712,19 +722,33 @@ fn boot_crate(cfg: &Config, n: &dagon_topology::schema::Node) -> Result<PathBuf,
 /// The folder part `part` (its package in `dir`) of node `n` builds from
 /// (`DAGON_BOOT_CRATE`): the node's folder holding its MCU definition, for
 /// every part, so each image of the node takes the definition with the
-/// project's overrides. A boot stage (stage0, a boot core library) also
-/// reads the node's boot crate there, which must exist.
+/// project's overrides. Where the node's boot core is a library
+/// (`core_library`), its boot stages (stage0, the library) also read the
+/// node's boot crate there, which must exist; a standalone boot core and
+/// its stage0 read the definitions only.
 fn part_folder(
     cfg: &Config,
     n: &dagon_topology::schema::Node,
     part: &Part,
     dir: &Path,
+    core_library: bool,
 ) -> Result<PathBuf, String> {
     let folder = nodebuild::definition_folder(&cfg.base, &n.id)?;
-    if part.name == STAGE0 || boot_library(dir)? {
+    if core_library && (part.name == STAGE0 || boot_library(dir)?) {
         boot_crate(cfg, n)?;
     }
     Ok(folder)
+}
+
+/// Whether the boot core among `parts` (in the DAGON source at `root`) is
+/// a library a node's boot crate links, not a standalone package.
+fn core_is_library(root: &Path, parts: &[Part]) -> Result<bool, String> {
+    for part in parts {
+        if boot_library(&part_dir(root, part)?)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the package in `dir` is a boot core library (it declares
@@ -1611,17 +1635,18 @@ mod tests {
         let mut seen = Vec::new();
         for mcu in reg.mcus().iter().map(|m| m.id.as_str()) {
             let board = reg.default_board(mcu).map(|b| b.id.as_str());
+            let lib = core_is_library(&here(), &parts(reg, mcu, board)).unwrap();
             for p in parts(reg, mcu, board) {
                 let dir = part_dir(&here(), &p).unwrap();
-                let e = part_folder(&cfg, &node(mcu), &p, &dir).unwrap_err();
+                let e = part_folder(&cfg, &node(mcu), &p, &dir, lib).unwrap_err();
                 assert!(e.contains("dagon gen"), "{mcu} {}: {e}", p.name);
                 std::fs::create_dir_all(&folder).unwrap();
                 std::fs::write(folder.join("mcu.toml"), "").unwrap();
-                let got = part_folder(&cfg, &node(mcu), &p, &dir);
+                let got = part_folder(&cfg, &node(mcu), &p, &dir, lib);
                 seen.push((mcu.to_string(), p.name.clone(), got.clone().ok()));
                 std::fs::write(folder.join("Cargo.toml"), "").unwrap();
                 assert_eq!(
-                    part_folder(&cfg, &node(mcu), &p, &dir),
+                    part_folder(&cfg, &node(mcu), &p, &dir, lib),
                     Ok(folder.clone()),
                     "{mcu} {}",
                     p.name
@@ -1654,6 +1679,36 @@ mod tests {
         let (cfg, t) = area("seg-boot");
         let err = boot_crate(&cfg, t.node("seg").unwrap()).unwrap_err();
         assert!(err.contains("run `dagon gen` first"), "{err}");
+        let _ = std::fs::remove_dir_all(&cfg.base);
+    }
+
+    /// On the ESP32-S3's `self-boot` port the boot core is a standalone
+    /// package: stage0 and it build from the node's definitions with no
+    /// boot crate, and a release does not build it (the first write does).
+    #[test]
+    fn a_standalone_boot_core_builds_without_a_boot_crate() {
+        let (cfg, t) = area("watch-self-boot");
+        std::fs::write(
+            cfg.base.join(crate::config::CONFIG_FILE),
+            "format = 1\n[mcu_override.esp32s3]\nport = \"self-boot\"\n",
+        )
+        .unwrap();
+        let reg = &crate::defs::registry_at(&cfg, Some(&here())).unwrap();
+        let parts = parts(reg, "esp32s3", Some("m5stopwatch"));
+        let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["stage0", "bootcore"]);
+        assert!(!core_is_library(&here(), &parts).unwrap());
+        let watch = t.node("watch").unwrap();
+        let folder = cfg.base.join("boot/watch");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("mcu.toml"), "").unwrap();
+        for p in &parts {
+            let dir = part_dir(&here(), p).unwrap();
+            assert_eq!(part_folder(&cfg, watch, p, &dir, false).unwrap(), folder);
+        }
+        let err = build_core_slots(&cfg, reg, watch, "00", &mut |_| {}, &AtomicBool::new(false))
+            .unwrap_err();
+        assert!(err.contains("only the first write"), "{err}");
         let _ = std::fs::remove_dir_all(&cfg.base);
     }
 

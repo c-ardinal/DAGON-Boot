@@ -2473,3 +2473,29 @@ fn a_radio_coordinator_gets_its_uplink_feature() {
         assert_eq!(features(n), "", "{}", n.id);
     }
 }
+
+/// `dagon gen` of an ESP32-S3 node on the definition's `self-boot` port:
+/// its boot core is a standalone package (no boot core template), so the
+/// node gets its definitions and no boot crate.
+#[test]
+fn gen_takes_the_standalone_esp_boot_core_of_the_self_boot_port() {
+    let entry = "  - id: watch\n    mcu: esp32s3\n    board: m5stopwatch\n    role: node\n    port: self-boot\n    flash_map: esp32s3-16m\n    max_attempts: 1\n    tag: watch-s3\n";
+    let d = tmp("esp-self-boot");
+    let dir = d.join("proj");
+    // rom-coop is the factory agent's tier (vendor-stage2 only).
+    let yaml = with_node("watch", entry).replace(
+        "watch: [local, redistribute, rom-coop]",
+        "watch: [local, redistribute]",
+    );
+    new_project(&dir, "proj", &yaml, &d.join("keys"), &dev()).unwrap();
+    let config = dir.join(crate::config::CONFIG_FILE);
+    let toml =
+        read(&dir, crate::config::CONFIG_FILE) + "\n[mcu_override.esp32s3]\nport = \"self-boot\"\n";
+    std::fs::write(&config, &toml).unwrap();
+    let lines =
+        gen_project(&config, &["watch".to_string()], false).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!lines.iter().any(|l| l.starts_with("skipped")), "{lines:?}");
+    assert!(dir.join("boot/watch/mcu.toml").is_file());
+    assert!(!dir.join("boot/watch/Cargo.toml").exists());
+    let _ = std::fs::remove_dir_all(&d);
+}

@@ -22,7 +22,11 @@ use dagon_core::boot::{places, Place};
 use dagon_core::log::LogLayout;
 
 /// The boot core: the factory partition, its header detached into the
-/// dagon partition (the definition's `agent` slot).
+/// dagon partition (the definition's `bootcore` slot on the stage0 port,
+/// its `agent` slot on the ESP-IDF one: one place in both).
+#[cfg(core_slot_bootcore)]
+pub static CORE_PLACES: [Place; 1] = places(slots::BOOTCORE_PLACES);
+#[cfg(not(core_slot_bootcore))]
 pub static CORE_PLACES: [Place; 1] = places(slots::AGENT_PLACES);
 
 /// APP slot A (ota_0, the definition's `app` slot) and B (ota_1, as the

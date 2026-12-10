@@ -995,11 +995,22 @@ fn stage0_internal_hz_rs(t: &toml::Table) -> String {
     let Some(stage0) = t.get("stage0") else {
         return String::new();
     };
-    let hz = array_in(stage0, "clock")
+    let internal = array_in(stage0, "clock")
         .iter()
         .find(|c| c.get("source").and_then(|s| s.as_str()) == Some("internal"))
-        .and_then(|c| c.get("out_hz"))
-        .unwrap_or_else(|| panic!("dagon-mcu.toml: [stage0] has no internal [[stage0.clock]]"));
+        .and_then(|c| c.get("out_hz"));
+    // An espflash MCU's stages set their clocks in the port's own code from
+    // the one the boot ROM leaves, so its definition may list none.
+    let port_clocks = t
+        .get("writer")
+        .and_then(|w| w.get("kind"))
+        .and_then(|k| k.as_str())
+        == Some("espflash");
+    let hz = match internal {
+        Some(hz) => hz,
+        None if port_clocks && array_in(stage0, "clock").is_empty() => return String::new(),
+        None => panic!("dagon-mcu.toml: [stage0] has no internal [[stage0.clock]]"),
+    };
     format!(
         "/// The MCU's own oscillator as it runs from reset, Hz (the internal\n\
          /// `[[stage0.clock]]` setup's `out_hz`).\n\
@@ -1672,6 +1683,24 @@ mod tests {
         let none =
             std::panic::catch_unwind(|| definition_rs(&format!("{DEF}[stage0]\nhead_bytes = 0\n")));
         let msg = *none.unwrap_err().downcast::<&str>().unwrap();
+        assert!(msg.contains("no internal [[stage0.clock]]"), "{msg}");
+    }
+
+    /// An espflash MCU's stage0 may list no clock (its port's code takes
+    /// the one the boot ROM leaves): it then builds without
+    /// `STAGE0_INTERNAL_HZ`. A listed setup without the internal one still
+    /// stops the build.
+    #[test]
+    fn an_espflash_stage0_without_clocks_states_no_internal_hz() {
+        let esp = format!("{DEF}[writer]\nkind = \"espflash\"\nchip = \"esp32s3\"\n");
+        let rs = definition_rs(&format!("{esp}[stage0]\nhead_bytes = 0\n"));
+        assert!(!rs.contains("STAGE0_INTERNAL_HZ"), "{rs}");
+        let partial = std::panic::catch_unwind(|| {
+            definition_rs(&format!(
+                "{esp}[stage0]\nhead_bytes = 0\n[[stage0.clock]]\nsource = \"crystal\"\nin_hz = 40\nout_hz = 80\n"
+            ))
+        });
+        let msg = *partial.unwrap_err().downcast::<&str>().unwrap();
         assert!(msg.contains("no internal [[stage0.clock]]"), "{msg}");
     }
 

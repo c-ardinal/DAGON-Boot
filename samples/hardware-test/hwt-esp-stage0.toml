@@ -1,0 +1,73 @@
+# Sample hardware test, the ESP32-S3 on DAGON's stage0 port: the watch
+# written with `dagon flash watch` from a project whose dagon.toml has
+# `[mcu_override.esp32s3] port = "self-boot"` and whose [build.watch] has
+# features = ["stage0"] (README.md, "ESP32-S3 on the stage0 port"), so
+# stage0 at flash 0x0 checks and starts the boot core and the app in place
+# of the ESP-IDF 2nd stage. Run with
+# `hwt.py run --setup hwt-esp-stage0.toml`. Same step kinds as hwt.toml.
+
+[setup]
+# The [build.<id>] nodes of the setup project, in update order; the seg is
+# left out (only the watch's port changes).
+nodes = ["watch", "hub"]
+# The coordinator's node id (dagon status prints it as "hub").
+coordinator = "hub"
+# The coordinator's USB VID/PID as Windows shows it in the port's PnP device id;
+# the pinned --port must be this device for the whole run.
+hub_usb = "VID_C0DE&PID_CAFE"
+# Cargo feature of each node app that makes its self-check fail.
+fail_feature = "no-confirm"
+# Longest wait for nodes to settle on a confirmed version (as hwt.toml).
+settle_timeout_s = 360
+poll_s = 5
+# dagon status attempts while the coordinator is away (re-enumerating after reset).
+status_tries = 6
+# `sync`: the sample the watch's package is refreshed from.
+sync = { watch = "esp32s3-app" }
+
+# Versions: as hwt.toml, in the range 2.0.60 to 2.0.69.
+
+[[scenario]]
+id = "status"
+title = "status of all nodes (the watch reports port self-boot and its reset cause)"
+steps = [{ do = "status" }]
+
+[[scenario]]
+id = "watch-alone"
+title = "watch updated alone; stage0 starts the new app from the other slot"
+steps = [{ do = "deploy", version = "2.0.60", nodes = ["watch"] }]
+
+[[scenario]]
+id = "manual-rollback"
+title = "manual rollback of the watch to its previous confirmed version, then forward again"
+steps = [
+  { do = "rollback", node = "watch" },
+  { do = "deploy", version = "2.0.61", nodes = ["watch"] },
+]
+
+[[scenario]]
+id = "selfcheck-watch"
+title = "watch image failing its self-check: stage0 rolls back to the confirmed app"
+steps = [{ do = "deploy", version = "2.0.62", nodes = ["watch"], expect = "rolled-back" }]
+
+[[scenario]]
+id = "interrupt-watch"
+title = "watch transfer interrupted (CLI killed); old version runs; retry succeeds"
+steps = [
+  { do = "deploy", version = "2.0.63", nodes = ["watch"], interrupt_at = 30 },
+  { do = "deploy", version = "2.0.63", nodes = ["watch"] },
+]
+
+[[scenario]]
+id = "watch-x3"
+title = "three writes in a row on the watch, each complete and confirmed"
+steps = [
+  { do = "deploy", version = "2.0.64", nodes = ["watch"] },
+  { do = "deploy", version = "2.0.65", nodes = ["watch"] },
+  { do = "deploy", version = "2.0.66", nodes = ["watch"] },
+]
+
+[[scenario]]
+id = "final"
+title = "every node on a confirmed known-good version"
+steps = [{ do = "deploy", version = "2.0.67" }]

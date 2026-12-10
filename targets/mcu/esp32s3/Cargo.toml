@@ -104,6 +104,8 @@ embassy-sync = "0.8"
 dagon-mcu-build = { path = "../build" }
 
 [dev-dependencies]
+# tests/stage0_flips.rs: stage0's decision over its layout.
+dagon-core = { path = "../../../crates/dagon-core" }
 critical-section = { version = "1", features = ["std"] }
 dagon-agent = { path = "../../../crates/dagon-agent", features = ["store-tests"] }
 ed25519-compact = { version = "2.6", default-features = false }

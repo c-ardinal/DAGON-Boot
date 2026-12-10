@@ -104,7 +104,7 @@ def summary(rounds):
 def round_line(n, r):
     """One round's line on the terminal."""
     seen = "stayed present" if r["stayed"] else f"{r['gone_s']} s away"
-    line = f"round {n}: {'PASS' if r['pass'] else 'FAIL'} {seen}"
+    line = f"restart {n}: {'PASS' if r['pass'] else 'FAIL'} {seen}"
     if r["command"] not in (None, 0):
         line += f", command ended with {r['command']}"
     elif r["stayed"] and r["command"] is None:
@@ -160,7 +160,7 @@ def main(argv=None):
         if args.restart:
             child = subprocess.Popen(shlex.split(args.restart))
         else:
-            print(f"round {n}: restart the device now")
+            print(f"restart {n}: restart the device now")
         events = watch(present, done)
         # The port coming back does not end the command: wait for it before
         # the next round, so that two commands never share the hub's port.

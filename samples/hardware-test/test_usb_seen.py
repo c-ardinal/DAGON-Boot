@@ -72,10 +72,10 @@ class Command(unittest.TestCase):
         self.assertTrue(u.with_command(stayed, 0)["pass"])
         self.assertFalse(u.with_command(stayed, 1)["pass"])
         self.assertFalse(u.with_command(stayed, None)["pass"])
-        self.assertEqual(u.round_line(1, u.with_command(stayed, 0)), "round 1: PASS stayed present")
+        self.assertEqual(u.round_line(1, u.with_command(stayed, 0)), "restart 1: PASS stayed present")
         self.assertEqual(u.round_line(2, u.with_command(stayed, None)),
-                         "round 2: FAIL stayed present (by hand: no sign of the restart)")
-        self.assertEqual(u.round_line(3, u.with_command(back, 0)), "round 3: PASS 2.7 s away")
+                         "restart 2: FAIL stayed present (by hand: no sign of the restart)")
+        self.assertEqual(u.round_line(3, u.with_command(back, 0)), "restart 3: PASS 2.7 s away")
 
     def test_the_next_round_waits_for_the_command(self):
         import sys

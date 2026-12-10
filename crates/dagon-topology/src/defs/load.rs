@@ -239,10 +239,11 @@ pub(super) fn mcu_entry(
             m.package = Some(dir.clone());
         }
     }
-    let files = match &m.partitions {
-        Some(rel) => vec![(rel.clone(), pkg.text(rel)?)],
-        None => Vec::new(),
-    };
+    let files = m
+        .named_files()
+        .into_iter()
+        .map(|rel| Ok((rel.clone(), pkg.text(&rel)?)))
+        .collect::<Result<Vec<_>, DefError>>()?;
     let source = DefSource {
         label: pkg.label(),
         toml: text.to_string(),
@@ -573,7 +574,7 @@ pub(super) fn files(sources: &[Source<'_>]) -> Result<Vec<PathBuf>, DefError> {
     let mcu = |path: PathBuf, out: &mut Vec<PathBuf>| -> Result<(), DefError> {
         let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
         let m = parse_mcu(&read(&path)?, &Pkg::Dir(dir.clone()))?;
-        out.extend(m.partitions.iter().map(|rel| dir.join(rel)));
+        out.extend(m.named_files().iter().map(|rel| dir.join(rel)));
         out.push(path);
         Ok(())
     };

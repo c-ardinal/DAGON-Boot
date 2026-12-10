@@ -418,7 +418,8 @@ rest of the definition. `port = "<port>"` in `[mcu_override.<id>]` picks
 that profile: it is merged in first, then the rest of the override. A
 port the definition has no profile for is refused. The ESP32-S3 has
 `self-boot`: DAGON's stage0 at flash 0x0 in place of the ESP-IDF 2nd
-stage, its boot core in `factory` and the state logs in the `dagon`
+stage, its boot core in two slots in place of `factory` (`core_a` and
+`core_b`, its own partition table) and the state logs in the `dagon`
 partition.
 
 ```toml

@@ -22,7 +22,10 @@ const expectBuiltin = (ids: string[]) => {
 
 /** What GET /v1/definitions sends for the builtin set plus a project's own board. */
 const served = JSON.stringify({
-  mcus: [mcu('rp2040'), mcu('stm32f401re'), mcu('esp32s3', [['partitions.csv', text('targets/mcu/esp32s3/partitions.csv')]])],
+  mcus: [mcu('rp2040'), mcu('stm32f401re'), mcu('esp32s3', [
+    ['partitions.csv', text('targets/mcu/esp32s3/partitions.csv')],
+    ['partitions-self-boot.csv', text('targets/mcu/esp32s3/partitions-self-boot.csv')],
+  ])],
   boards: [
     board('waveshare-rp2040-touch-lcd-1.28'),
     board('nucleo-f401re'),

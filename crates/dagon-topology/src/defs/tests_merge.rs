@@ -1025,16 +1025,19 @@ fn port_picks_the_definitions_port_profile() {
     assert_eq!(m.port, PortKind::SelfBoot);
     assert!(m.port_profiles.is_empty());
     let images: Vec<ImageKind> = m.slot_defs.iter().map(|s| s.image).collect();
-    assert_eq!(images, [ImageKind::App, ImageKind::Bootcore]);
+    assert_eq!(
+        images,
+        [ImageKind::App, ImageKind::Bootcore, ImageKind::Bootcore]
+    );
     assert_eq!(m.layout.stage0.map(|r| (r.at, r.size)), Some((0x0, 0x8000)));
     assert!(m.has_dagon_boot_loader());
     // The rest of the override applies on top of the profile.
     let r = load(
         "profile-more",
         "[mcu_override.esp32s3]\nport = \"self-boot\"\n\n[[mcu_override.esp32s3.slot]]\n\
-         image = \"bootcore\"\nbinding = \"a\"\nheader_offset = 0x3000\n\n\
+         image = \"bootcore\"\nbinding = \"a\"\nheader_offset = 0xC000\n\n\
          [[mcu_override.esp32s3.slot_layout]]\n\
-         target = \"bootcore\"\nslot = \"a\"\nheader = { detached = 0x71_3000 }\n",
+         target = \"bootcore\"\nslot = \"a\"\nheader = { detached = 0x71_C000 }\n",
     )
     .unwrap();
     let l = r.mcu("esp32s3").unwrap();
@@ -1046,7 +1049,7 @@ fn port_picks_the_definitions_port_profile() {
     assert_eq!(
         core.header,
         slot_layout::HeaderDef::Detached {
-            detached: 0x71_3000
+            detached: 0x71_C000
         }
     );
     // Its own port changes nothing but the profiles it drops.

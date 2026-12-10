@@ -1,7 +1,7 @@
 //! Embeds the builtin definitions: every `targets/mcu/<id>/dagon-mcu.toml`
 //! and `targets/boards/<id>/dagon-board.toml` of this source tree, in
 //! folder-name order (the order a source tree loads in), with the text
-//! files an MCU definition names (`partitions`). Adding a package is
+//! files an MCU definition and its port profiles name (`partitions`). Adding a package is
 //! adding its folder; nothing lists them by hand.
 
 use std::fmt::Write as _;
@@ -55,7 +55,19 @@ fn main() {
             .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
         let mut files = String::new();
         embedded.push(rel(&file));
-        if let Some(name) = table.get("partitions").and_then(|v| v.as_str()) {
+        // The definition's own table and each port profile's.
+        let profiles = table
+            .get("port_profile")
+            .and_then(|v| v.as_table())
+            .into_iter()
+            .flat_map(|t| t.values().filter_map(|v| v.as_table()));
+        let mut names: Vec<String> = std::iter::once(&table)
+            .chain(profiles)
+            .filter_map(|t| t.get("partitions").and_then(|v| v.as_str()))
+            .map(str::to_string)
+            .collect();
+        names.dedup();
+        for name in &names {
             let _ = write!(files, "({name:?}, include_str!({})),", lit(&dir.join(name)));
             embedded.push(rel(&dir.join(name)));
         }

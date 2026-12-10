@@ -12,6 +12,8 @@ const RP2040: &str = include_str!("../../../targets/mcu/rp2040/dagon-mcu.toml");
 const STM32: &str = include_str!("../../../targets/mcu/stm32f401re/dagon-mcu.toml");
 const ESP32S3: &str = include_str!("../../../targets/mcu/esp32s3/dagon-mcu.toml");
 const PARTITIONS: &str = include_str!("../../../targets/mcu/esp32s3/partitions.csv");
+const SELF_BOOT_PARTITIONS: &str =
+    include_str!("../../../targets/mcu/esp32s3/partitions-self-boot.csv");
 
 /// A catalog with the boot and app kinds the examples observe.
 fn known() -> Known {
@@ -318,7 +320,10 @@ fn rp2040_boot_map_uses_256_byte_regions_and_16_kib_windows() {
 fn esp32s3_runs_extensions_unguarded_and_has_no_boot_stage() {
     let reg = registry(
         ESP32S3,
-        &[("partitions.csv", PARTITIONS)],
+        &[
+            ("partitions.csv", PARTITIONS),
+            ("partitions-self-boot.csv", SELF_BOOT_PARTITIONS),
+        ],
         &board_for("esp32s3", "t", &[("can0", "twai")]),
     );
     let (def, board) = parts(&reg);

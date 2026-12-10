@@ -829,6 +829,22 @@ impl McuDef {
         &self.flash_maps[0]
     }
 
+    /// The text files the definition names (`partitions`), its own and its
+    /// port profiles', each once.
+    pub fn named_files(&self) -> Vec<String> {
+        let profiles = self
+            .port_profiles
+            .values()
+            .filter_map(|p| p.0.get("partitions").and_then(toml::Value::as_str));
+        let mut out: Vec<String> = Vec::new();
+        for name in self.partitions.as_deref().into_iter().chain(profiles) {
+            if !out.iter().any(|n| n == name) {
+                out.push(name.to_string());
+            }
+        }
+        out
+    }
+
     /// The `[[link_port]]` named `name`.
     pub fn port(&self, name: &str) -> Option<&PortDef> {
         self.ports.iter().find(|p| p.name == name)

@@ -550,8 +550,9 @@ fn open_store(
 }
 
 /// The slot store over the flash: under stage0, stage0's app log and APP
-/// slots, the running slot the one the image was mapped from. REBOOT mode
-/// 1 hands over to the boot core, which receives on UART0.
+/// slots, the running slot the one the image was mapped from, and on the
+/// stage0 port the boot core slots. REBOOT mode 1 hands over to the boot
+/// core, which receives on UART0.
 #[cfg(feature = "stage0")]
 fn open_store(
     storage: &'static RefCell<FlashStorage<'static>>,
@@ -566,9 +567,31 @@ fn open_store(
         regions,
     };
     let slots = dagon_core::boot::SlotLayout { slots: &APP_PLACES };
-    Store::load(flash, &APP_LOG, slots, regions, running)
-        .ok()
-        .map(|s| s.with_update_mode(true))
+    let store = Store::load(flash, &APP_LOG, slots, regions, running)
+        .ok()?
+        .with_update_mode(true);
+    // The boot core slots of the stage0 port, taken while the trial cell
+    // holds (stage0 counts a core's starts in it).
+    #[cfg(core_slot_bootcore)]
+    let store = store.with_core_places(
+        &crate::under_stage0::CORE_PLACES,
+        &crate::under_stage0::CORE_LOG,
+        cell_holds(),
+    );
+    Some(store)
+}
+
+/// Stage0's retained cell holds what is written to it
+/// (`dagon_core::bootcore::cell_holds`).
+#[cfg(all(feature = "stage0", core_slot_bootcore))]
+fn cell_holds() -> bool {
+    use crate::under_stage0::CELL;
+    dagon_core::bootcore::cell_holds(
+        // SAFETY: retained RTC slow memory words, read and written as
+        // words; no app segment loads over them (`under_stage0::KEPT`).
+        || CELL.map(|a| unsafe { core::ptr::read_volatile(a as *const u32) }),
+        |i, w| unsafe { core::ptr::write_volatile(CELL[i] as *mut u32, w) },
+    )
 }
 
 fn trying(store: &mut Store) -> bool {

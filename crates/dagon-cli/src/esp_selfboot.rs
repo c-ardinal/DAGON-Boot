@@ -221,7 +221,7 @@ mod tests {
         };
         let app = vec![0xE9; 7000];
         let key = KeyPair::from_seed(ed25519_compact::Seed::new([7; 32]));
-        let csv = include_str!("../../../targets/mcu/esp32s3/partitions.csv");
+        let csv = include_str!("../../../targets/mcu/esp32s3/partitions-self-boot.csv");
         let out = base.join("out");
         let w = files(&reg, &t, "watch", &i, &app, &key, csv, &out, &base).unwrap();
         let FirstWrite::Espflash { files, commands } = w else {
@@ -242,7 +242,7 @@ mod tests {
             &flash[0x8000..0x8020],
             &esp::table_bin(csv).unwrap()[..0x20]
         );
-        // The boot core in factory, the app in ota_0, each header in its
+        // The boot core in core_a, the app in ota_0, each header in its
         // sector of the dagon partition, signed for that image.
         let core = std::fs::read(out.join("bootcore.img")).unwrap();
         let app_img = std::fs::read(out.join("app-a.img")).unwrap();
@@ -286,7 +286,7 @@ mod tests {
         for want in [
             "stage0.bin      at 0x0",
             "partitions.bin  at 0x8000",
-            "in factory",
+            "in core_a",
             "in ota_0",
         ] {
             assert!(plan.contains(want), "{want}: {plan}");

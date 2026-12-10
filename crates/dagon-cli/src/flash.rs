@@ -709,7 +709,10 @@ pub(crate) fn build_core_slots(
         return Ok(Vec::new());
     }
     if let Some(CoreSource::Standalone(dir)) = core_source(cfg, reg, n)? {
-        return standalone_core(cfg, n, &dir, hex, &slots, log, cancel);
+        let mcu = reg
+            .mcu(&n.mcu)
+            .ok_or_else(|| format!("{}: no MCU definition '{}'", n.id, n.mcu))?;
+        return standalone_core(cfg, mcu, n, &dir, hex, &slots, log, cancel);
     }
     let dir = boot_crate(cfg, n)?;
     // One target folder for the slots: cargo keeps the builds apart by
@@ -741,9 +744,14 @@ pub(crate) fn build_core_slots(
 /// A standalone boot core (package `dir`) for each of `slots`: one build,
 /// as the first write builds it (the node's definitions, its tag), for
 /// every slot (its stage0 copies the core into RAM, so the image runs from
-/// either). The node's own boot features apply; no slot links apart.
+/// either). The node's own boot features apply; no slot links apart. On
+/// an MCU written with espflash the payload is the core as an ESP image
+/// (what its stage0 loads and the first write writes), not the RAM-linked
+/// ELF.
+#[allow(clippy::too_many_arguments)]
 fn standalone_core(
     cfg: &Config,
+    mcu: &dagon_topology::defs::McuDef,
     n: &dagon_topology::schema::Node,
     dir: &Path,
     hex: &str,
@@ -768,7 +776,21 @@ fn standalone_core(
         cancel,
     )?;
     let elf = std::fs::read(&exe).map_err(|e| format!("{}: {e}", exe.display()))?;
-    Ok(slots.iter().map(|(c, _)| (*c, elf.clone())).collect())
+    let payload = standalone_payload(mcu, elf).map_err(|e| format!("{}: boot core: {e}", n.id))?;
+    Ok(slots.iter().map(|(c, _)| (*c, payload.clone())).collect())
+}
+
+/// What a standalone boot core's slot holds: on an MCU written with
+/// espflash, its ELF as an ESP image (the format its stage0 loads, as the
+/// first write writes it); otherwise the ELF, flattened when it is signed.
+fn standalone_payload(mcu: &dagon_topology::defs::McuDef, elf: Vec<u8>) -> Result<Vec<u8>, String> {
+    match crate::esp::Esp::of(mcu) {
+        Some(e) => {
+            crate::esp_image::build_image(&elf, crate::esp_image::chip(e.chip)?, e.flash_size)
+                .map_err(|e| e.to_string())
+        }
+        None => Ok(elf),
+    }
 }
 
 /// The features node `id`'s boot core builds with for a release.
@@ -1801,6 +1823,20 @@ mod tests {
             panic!("no standalone boot core");
         };
         assert_eq!(dir, here().join("targets/mcu/esp32s3/bootcore"));
+        // Its RAM-linked ELF is signed as the ESP image stage0 loads.
+        let elf = crate::esp_image::tests::elf(
+            0x403C_B700,
+            &[(0x403C_B700, &[1; 64]), (0x3FCE_5700, &[2; 32])],
+            0,
+        );
+        let mcu = reg.mcu("esp32s3").unwrap();
+        let payload = standalone_payload(mcu, elf.clone()).unwrap();
+        assert_eq!(payload[0], 0xE9, "an ESP image starts with its magic");
+        let sign = dagon_sign::image::payload_from_file(&payload, 0x1_0000);
+        assert_eq!(sign.unwrap(), payload);
+        // A definition written otherwise keeps the ELF.
+        let rp = reg.mcu("rp2040").unwrap();
+        assert_eq!(standalone_payload(rp, elf.clone()).unwrap(), elf);
         let _ = std::fs::remove_dir_all(&cfg.base);
     }
 

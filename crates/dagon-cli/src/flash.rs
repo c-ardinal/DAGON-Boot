@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use dagon_topology::defs::{McuDef, Registry, Writer};
+use dagon_topology::defs::{ImageKind, McuDef, Registry, Writer};
 use dagon_topology::Topology;
 use ed25519_compact::KeyPair;
 
@@ -62,6 +62,12 @@ pub(crate) fn parts(reg: &Registry, mcu: &str, board: Option<&str>) -> Vec<Part>
             .iter()
             .map(|p| of(Want::Mcu(mcu.into()), &m.package, p))
     });
+    // A board's part is its recovery agent, built for an MCU with an agent
+    // slot only (not, say, on a port whose boot core stands there).
+    let has_agent = reg
+        .mcu(mcu)
+        .is_some_and(|m| m.slot_defs.iter().any(|s| s.image == ImageKind::Agent));
+    let board = board.filter(|_| has_agent);
     let from_board = board.and_then(|b| reg.board(b)).into_iter().flat_map(|b| {
         b.parts
             .iter()
@@ -421,15 +427,22 @@ fn write_plan(cfg: &Config, mcu: &McuDef, out: &Path, paths: Paths) -> Result<Ve
                     esp.bootloader
                 ),
             };
-            let mut l = vec![format!(
-                "  check    {check} (the unmodified ESP-IDF 2nd stage)"
-            )];
+            // On DAGON's own port stage0 stands where the 2nd stage would.
+            let self_boot = mcu.port == dagon_topology::defs::PortKind::SelfBoot;
+            let mut l = if self_boot {
+                Vec::new()
+            } else {
+                vec![format!(
+                    "  check    {check} (the unmodified ESP-IDF 2nd stage)"
+                )]
+            };
             l.push(format!("  make     in {}:", shown(cfg, out, paths)));
-            l.extend(
+            let rows = if self_boot {
+                crate::esp_selfboot::plan(mcu, &esp)?
+            } else {
                 esp_files_plan(mcu, &esp)?
-                    .into_iter()
-                    .map(|f| format!("             {f}")),
-            );
+            };
+            l.extend(rows.into_iter().map(|f| format!("             {f}")));
             let hint = usb_hint.map_or(String::new(), |h| {
                 format!(" (USB {:04x}:{:04x} is the {})", h.vid, h.pid, mcu.name)
             });
@@ -754,6 +767,18 @@ pub(crate) fn prepare(
             let app_out = crate::genfs::Out::of(&cfg.base, out)?.join("app.bin")?;
             let app_bin = crate::genfs::check_out(&cfg.base, &app_out)?;
             let app = crate::esp::save_image(&esp, &i.app, &app_bin)?;
+            if mcu.port == dagon_topology::defs::PortKind::SelfBoot {
+                let pkg = match &mcu.package {
+                    Some(p) => p.clone(),
+                    None => package_dir(&source_root(cfg)?, &Want::Mcu(mcu.id.clone()))?,
+                };
+                let (_, _, csv_path) = crate::esp::vendor_files(mcu, &esp, &pkg)?;
+                let csv = std::fs::read_to_string(&csv_path)
+                    .map_err(|e| format!("{}: {e}", csv_path.display()))?;
+                return crate::esp_selfboot::files(
+                    &reg, t, node, &i, &app, key, &csv, out, &cfg.base,
+                );
+            }
             // The agent as espflash writes it from its ELF, to sign its
             // header copy.
             let agent_out = crate::genfs::Out::of(&cfg.base, out)?.join("factory.bin")?;

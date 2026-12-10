@@ -185,8 +185,9 @@ fn shown(path: &str) -> String {
 
 /// The MCU definition `base` on `port`: as it is when already on it, or
 /// with its `[port_profile.<port>]` merged in as an override and `port`
-/// set. The result has no profiles (a profile is written against the
-/// definition's own port).
+/// set (the merge rules without the fields an override must keep). The
+/// result has no profiles (a profile is written against the definition's
+/// own port).
 pub fn on_port(base: &Table, port: &str) -> Result<Table, String> {
     let mut base = base.clone();
     let profiles = base.remove(PROFILE);
@@ -206,8 +207,10 @@ pub fn on_port(base: &Table, port: &str) -> Result<Table, String> {
     {
         return Err(format!("[{PROFILE}.{port}] writes `{k}`"));
     }
+    // The profile is the definition's own text, so it may name what a
+    // project's override may not (its package's parts and files).
     let mut merged =
-        merge(Def::Mcu, &base, profile).map_err(|e| format!("[{PROFILE}.{port}]: {e}"))?;
+        table(Def::Mcu, "", &base, profile, &[]).map_err(|e| format!("[{PROFILE}.{port}]: {e}"))?;
     merged.insert("port".into(), Value::String(port.into()));
     Ok(merged)
 }

@@ -659,3 +659,13 @@ partition = "factory"
 start = 0x1_0000
 capacity = 0x10_0000
 header = { detached = 0x71_2000 }
+
+# A first write builds stage0 and the boot core from this package; the
+# board's recovery agent has no slot here.
+[[port_profile.self-boot.part]]
+name = "stage0"
+sub = "stage0"
+
+[[port_profile.self-boot.part]]
+name = "bootcore"
+sub = "bootcore"

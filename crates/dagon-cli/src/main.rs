@@ -19,6 +19,7 @@ mod device;
 mod doctor;
 mod esp;
 mod esp_image;
+mod esp_selfboot;
 mod extgen;
 mod flash;
 mod flashdev;

@@ -106,6 +106,19 @@ impl FlashImage {
         out
     }
 
+    /// The written pages as runs of contiguous bytes, `(address, bytes)`
+    /// ascending: what a writer that takes one file per address writes.
+    pub fn runs(&self) -> Vec<(u32, Vec<u8>)> {
+        let mut out: Vec<(u32, Vec<u8>)> = Vec::new();
+        for (&a, page) in &self.pages {
+            match out.last_mut() {
+                Some((at, run)) if *at + run.len() as u32 == a => run.extend_from_slice(page),
+                _ => out.push((a, page.to_vec())),
+            }
+        }
+        out
+    }
+
     /// UF2 file, one 256-byte block per written page, ascending.
     /// UF2 file covering every touched 4 KiB sector whole: its 16 pages in
     /// ascending order, unwritten bytes 0xFF. The RP2040 boot ROM erases a

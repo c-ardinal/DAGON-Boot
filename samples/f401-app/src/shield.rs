@@ -64,7 +64,8 @@ pub const WRITE_FREE_US: u32 = WRITE_CLOCKS * (1_000_000 / BUS_HZ);
 /// I2C-bus specification puts no limit on that, so the firmware has to.
 /// The limit is 50 times the free-bus time: room for the display's
 /// interrupts, which run below DAGON's executor, to be served late. It is
-/// this sample's choice, not a figure of the expander.
+/// this sample's choice, not a figure of the expander. The longest write
+/// measured on the board was 573 us (README, "Display timing").
 pub const WRITE_TIMEOUT_MS: u64 = 20;
 /// The longest showing a text can take: every write of the first showing
 /// (the set-up, then the digits) at its limit. The display task declares

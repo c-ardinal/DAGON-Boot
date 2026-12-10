@@ -11,6 +11,11 @@ publish = false
 # the espup Xtensa toolchain.
 [workspace]
 
+# Firmware clippy in CI (scripts/ci_crates.py --firmware-lint) of the build
+# the size check does not make: the app on stage0's port.
+[package.metadata.dagon]
+lint = { features = ["stage0"] }
+
 [features]
 # Conformance build: the node answers CONF_RUN (node-side tests).
 conform = ["dagon-mcu-esp32s3/conform"]
@@ -18,6 +23,10 @@ conform = ["dagon-mcu-esp32s3/conform"]
 no-confirm = []
 # ENTER_ROM method 2 through the M5PM1 power manager (unconfirmed values).
 pmic-download = ["dagon-board-m5stopwatch/pmic-download"]
+# The app on DAGON's stage0 port (`[mcu_override.esp32s3] port =
+# "self-boot"` in the project): stage0 and the boot core in place of the
+# ESP-IDF 2nd stage and the recovery agent.
+stage0 = ["dagon-mcu-esp32s3/stage0"]
 # The USB Serial/JTAG re-attach of the hardware test (samples/hardware-test
 # README, "USB re-attach of the ESP32-S3").
 usb-reattach = ["dagon-mcu-esp32s3/usb-reattach"]

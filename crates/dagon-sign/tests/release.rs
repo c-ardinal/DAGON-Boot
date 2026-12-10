@@ -567,3 +567,18 @@ fn uf2_blocks_are_well_formed() {
     assert_eq!(second[32 + 44], 0xFF);
     assert_eq!(word(second, 127), 0x0AB1_6F30);
 }
+
+#[test]
+fn a_flash_image_runs_are_its_contiguous_written_pages() {
+    let mut f = FlashImage::default();
+    f.put(0x100, &[1; 0x80]);
+    f.put(0x200, &[2]);
+    f.put(0x1000, &[3]);
+    let runs = f.runs();
+    let shape: Vec<(u32, usize)> = runs.iter().map(|(a, b)| (*a, b.len())).collect();
+    assert_eq!(shape, [(0x100, 0x200), (0x1000, 0x100)]);
+    assert_eq!(
+        (runs[0].1[0x7F], runs[0].1[0x80], runs[0].1[0x100]),
+        (1, 0xFF, 2)
+    );
+}

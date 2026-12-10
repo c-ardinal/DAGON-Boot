@@ -10,7 +10,7 @@ publish = false
 mcu = "esp32s3"
 # Firmware clippy runs in CI (scripts/ci_crates.py --firmware-lint); the
 # target is .cargo/config.toml's, the toolchain rust-toolchain.toml's.
-lint = { features = ["", "conform", "masked-time", "erase-time", "usb-reattach", "wifi-tcp", "ble"], env = { DAGON_WIFI_SSID = "lint" } }
+lint = { features = ["", "conform", "masked-time", "erase-time", "usb-reattach", "wifi-tcp", "ble", "stage0"], env = { DAGON_WIFI_SSID = "lint" } }
 
 # DAGON on the ESP32-S3 (kind V, behind the ESP-IDF 2nd stage with rollback):
 # flash and otadata slot store, watchdog and liveness, boot selection, link
@@ -36,6 +36,10 @@ hal = [
     "dep:embedded-io-async",
     "dep:static_cell",
 ]
+# An app that runs under DAGON's stage0 and boot core (src/under_stage0.rs)
+# in place of the ESP-IDF 2nd stage: its state in stage0's app log (the
+# shared log store), REBOOT mode 1 handed to the boot core's update mode.
+stage0 = ["hal"]
 # Reset on panic (so a trial image that panics rolls back).
 panic-reset = ["hal"]
 # Conformance build: answers CONF_RUN (node-side tests) in front of the agent.
@@ -87,6 +91,8 @@ wifi-tcp = [
 
 [dependencies]
 dagon-agent = { path = "../../../crates/dagon-agent" }
+# Stage0's layout (src/under_stage0.rs).
+dagon-core = { path = "../../../crates/dagon-core" }
 # The verifier the node's agent checks images with.
 dagon-ed25519 = { path = "../../../crates/dagon-ed25519", features = ["compact"] }
 dagon-events = { path = "../../../crates/dagon-events" }
@@ -104,8 +110,6 @@ embassy-sync = "0.8"
 dagon-mcu-build = { path = "../build" }
 
 [dev-dependencies]
-# tests/stage0_flips.rs: stage0's decision over its layout.
-dagon-core = { path = "../../../crates/dagon-core" }
 critical-section = { version = "1", features = ["std"] }
 dagon-agent = { path = "../../../crates/dagon-agent", features = ["store-tests"] }
 ed25519-compact = { version = "2.6", default-features = false }

@@ -32,6 +32,7 @@ errors; kind fields accept only the values listed below.
 | `id` | string | yes | MCU id used in topologies (`stm32f401re`). The identity that images and nodes carry is taken from it. |
 | `name` | string | yes | Display name (`STM32F401RE`). |
 | `port` | string | yes | `self-boot` or `vendor-stage2`. |
+| `[port_profile]` | table | no | `[port_profile.<port>]`: another port the MCU runs on, written as an override of the rest of the definition (no `port`, no `port_profile`); a project picks it with `[mcu_override.<id>] port = "<port>"`. |
 | `gpio_count` | integer | no | GPIO0..n-1 checked for nodes without a board; 0 when pins are named by port. |
 | `[[flash_map]]` | tables | yes | `name` (unique), `base` (address of flash byte 0), `bytes`, `xip` (required; `true`: the CPU reads flash at `base`, so flash shares the address space with RAM and register blocks; `false`: `base` and the slots are flash offsets an MMU maps elsewhere). The first is the default. |
 | `partitions` | string | no | ESP-IDF partition table CSV in the package (rows need explicit offset and size). |
@@ -411,6 +412,20 @@ refused with the field named. A part an override adds may name only a
 `sub` a part of the original definition names. `[[doctor]]` may not be
 overridden. For something else, register a definition under a new id.
 
+Another port: an MCU definition may carry `[port_profile.<port>]`, the
+changes that run the MCU on another port, written as an override of the
+rest of the definition. `port = "<port>"` in `[mcu_override.<id>]` picks
+that profile: it is merged in first, then the rest of the override. A
+port the definition has no profile for is refused. The ESP32-S3 has
+`self-boot`: DAGON's stage0 at flash 0x0 in place of the ESP-IDF 2nd
+stage, its boot core in `factory` and the state logs in the `dagon`
+partition.
+
+```toml
+[mcu_override.esp32s3]
+port = "self-boot"
+```
+
 A board's `[flash]`: overrides are first merged into each definition on
 its own (`[mcu_override]` into the MCU, `[board_override]` into the
 board). Then, when the merged board has `[flash]` `erase_regions`, they
@@ -466,6 +481,7 @@ and the fields that may not change:
 | MCU | `id` | may not change (the definition's identity or a file of its package) |
 | MCU | `format` | may not change (the definition's identity or a file of its package) |
 | MCU | `port` | may not change (the definition's identity or a file of its package) |
+| MCU | `port_profile` | may not be overridden |
 | MCU | `partitions` | may not change (the definition's identity or a file of its package) |
 | MCU | `writer.bootloader` | may not change (the definition's identity or a file of its package) |
 | MCU | `writer.checksums` | may not change (the definition's identity or a file of its package) |

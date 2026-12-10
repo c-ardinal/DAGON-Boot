@@ -9,7 +9,7 @@
 //! (targets/mcu/esp32s3/stage0 with the RFC 8032 test key
 //! and the target tag [`TAG`]), `DAGON_QEMU_CORE_ELF` and
 //! `DAGON_QEMU_APP_ELF` (targets/mcu/esp32s3/stage0-qemu). The layout is
-//! stage0's (`targets/mcu/esp32s3/stage0/src/layout.rs`).
+//! stage0's (`targets/mcu/esp32s3/src/under_stage0.rs`).
 
 use super::*;
 use dagon_format::header::{

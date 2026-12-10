@@ -10,11 +10,14 @@ publish = false
 # trial, serves update mode (a STAY in its listen window on UART0, or the
 # app's hand-over) or recovery mode (stage0's decision started no app),
 # and otherwise asks stage0 for the app by reset
-# (dagon_node::handed), on stage0's layout (../stage0/src/layout.rs).
-# It is not written to nodes yet: like stage0, until the app's store runs
-# under stage0.
+# (dagon_node::handed), on stage0's layout (../src/under_stage0.rs).
+# A project on the definition's `self-boot` port profile builds it as the
+# profile's `bootcore` part and writes it with the first write (`dagon
+# flash`); it is a standalone binary, so `dagon gen` gives the node no boot
+# crate (`standalone_bootcore`) and it runs no extensions.
 # Firmware clippy runs in CI (scripts/ci_crates.py --firmware-lint).
 [package.metadata.dagon]
+standalone_bootcore = "esp32s3"
 lint = { features = [""], env = { DAGON_ALLOW_TEST_KEY = "1", DAGON_TARGET_TAG = "lint" } }
 
 # Standalone: built for the ESP32-S3 only (the esp toolchain).

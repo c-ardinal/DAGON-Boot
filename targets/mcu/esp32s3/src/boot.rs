@@ -72,31 +72,44 @@ fn same(e: &PartitionEntry, p: &crate::layout::Partition) -> bool {
         && e.len() == p.size
 }
 
+/// The flashed partition table checked against the layout: its otadata
+/// entry and the slot the running image was mapped from (the MMU, what
+/// booted it actually mapped).
+fn checked(storage: &RefCell<FlashStorage<'_>>) -> Result<(PartitionEntry, u8), InitError> {
+    let mut buf = [0u8; PARTITION_TABLE_MAX_LEN];
+    let mut fs = storage.borrow_mut();
+    let table = read_partition_table(&mut fs, &mut buf).map_err(|_| InitError::PartitionTable)?;
+    let mut otadata = None;
+    for p in &PARTITIONS {
+        let entry = table.iter().find(|e| same(e, p)).ok_or(InitError::Layout)?;
+        if *p == OTADATA {
+            otadata = Some(entry);
+        }
+    }
+    let booted = table
+        .booted_partition()
+        .ok()
+        .flatten()
+        .ok_or(InitError::BootedPartition)?;
+    let running = slot_at(booted.offset()).ok_or(InitError::BootedPartition)?;
+    Ok((otadata.ok_or(InitError::Layout)?, running))
+}
+
+/// The slot the running image was mapped from, the partition table checked
+/// as [`EspBootSelect::new`] does: an app under stage0, which keeps its
+/// state in stage0's app log and not in otadata.
+pub fn running_slot(storage: &RefCell<FlashStorage<'_>>) -> Result<u8, InitError> {
+    checked(storage).map(|(_, running)| running)
+}
+
 impl<'a, 'd> EspBootSelect<'a, 'd> {
     /// Checks the flashed partition table against the layout and records the
     /// booted slot.
     pub fn new(storage: &'a RefCell<FlashStorage<'d>>) -> Result<Self, InitError> {
-        let mut buf = [0u8; PARTITION_TABLE_MAX_LEN];
-        let mut fs = storage.borrow_mut();
-        let table =
-            read_partition_table(&mut fs, &mut buf).map_err(|_| InitError::PartitionTable)?;
-        let mut otadata = None;
-        for p in &PARTITIONS {
-            let entry = table.iter().find(|e| same(e, p)).ok_or(InitError::Layout)?;
-            if *p == OTADATA {
-                otadata = Some(entry);
-            }
-        }
-        let booted = table
-            .booted_partition()
-            .ok()
-            .flatten()
-            .ok_or(InitError::BootedPartition)?;
-        let running = slot_at(booted.offset()).ok_or(InitError::BootedPartition)?;
-        drop(fs);
+        let (otadata, running) = checked(storage)?;
         Ok(Self {
             storage,
-            otadata: otadata.ok_or(InitError::Layout)?,
+            otadata,
             running,
         })
     }

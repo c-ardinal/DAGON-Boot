@@ -28,7 +28,7 @@ from flash 0x0 in place of the ESP-IDF 2nd stage: it checks the boot core
 and the app with the same verifier and decision as the other MCUs
 (`dagon_core::bootcore::start_handed`, the app handed over by reset),
 loads the ESP image (`app_image`) and maps it through the MMU. Its
-layout (`stage0/src/layout.rs`: the boot core slot, the two logs in the
+layout (`src/under_stage0.rs`: the boot core slot, the two logs in the
 dagon partition, the retained cell in the last two words of RTC slow
 memory) was checked on the M5StopWatch by its measuring build (feature
 `measure`, `samples/hardware-test/esp_stage0.py`, README "ESP32-S3
@@ -36,8 +36,7 @@ stage0 run"): an app left RTC slow memory unchanged, and the STORE
 registers in use were the ROM's. The RTC watchdog counts on the ROM's
 slow clock calibration in STORE1 (`rwdt::slow_cal`). It is not written
 to nodes yet: the definition's port stays `vendor-stage2` until the
-app's store runs under stage0 (below) and a rollback passes on the
-board. CI boots it
+first write of a stage0 node and a rollback pass on the board. CI boots it
 in Espressif's QEMU with the test images of `stage0-qemu/`
 (`crates/dagon-cli/src/esp_image_qemu.rs`) and measures it against its
 30 KiB budget (`stage0/budget.toml`, `scripts/stage0_size.py`).
@@ -53,9 +52,19 @@ otherwise asks stage0 for the app (START_APP in the retained cell) and
 resets. Its session is dagon-agent's with the boot core writer over the
 shared state-log store (`dagon_node::log_store`). CI boots it behind
 stage0 in QEMU and talks to it over UART0
-(`crates/dagon-cli/src/esp_image_qemu_bootcore.rs`). The app's side of
-the hand-over (REBOOT mode 1 writing UPDATE_STAY) comes with the app's
-store under stage0.
+(`crates/dagon-cli/src/esp_image_qemu_bootcore.rs`). Its session
+reports the reset that started it; before it asks for the app it keeps
+that cause in the RTC slow memory word below the cell, and the app (or
+the core again, when stage0 started no app) reports it in place of the
+software reset (`reset`, `dagon_node::handed::take_cause`).
+
+An app built with the `stage0` feature runs under that stage0: its slot
+store is the shared state-log store over stage0's app log and APP slots
+(`under_stage0::UnderStage0`, each erase announced to the trial watchdog
+through `under_stage0::Announced`), its running slot the partition the
+image was mapped from (`boot::running_slot`), its HELLO port kind
+`self-boot`. REBOOT mode 1 writes UPDATE_STAY and resets, and the boot
+core serves update mode; the boot core slot is not written from the app.
 
 There is no DAGON boot stage on this MCU: the vendor's 2nd stage starts
 the app. Boot extensions therefore do not exist here, and `dagon gen`

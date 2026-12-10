@@ -33,9 +33,6 @@
 mod clock;
 #[path = "../../stage0/src/flash.rs"]
 mod flash;
-#[path = "../../stage0/src/layout.rs"]
-#[allow(dead_code)]
-mod layout;
 #[path = "../../stage0/src/rom.rs"]
 #[allow(dead_code)]
 mod rom;
@@ -54,9 +51,10 @@ use dagon_core::boot::{rebuild, BootConfig, SlotLayout};
 use dagon_ed25519::Ed25519Small;
 use dagon_events::{compose, Bounds, Composed, Layer, Nop, Published, Watchdog};
 use dagon_format::header::port_kind;
+use dagon_mcu_esp32s3::under_stage0::{self as layout, UnderStage0};
 use dagon_mcu_esp32s3::{MCU_ID, PUBKEY, TRIAL_ATTEMPTS, TRIAL_WDT_MS};
 use dagon_node::handed::{begin, carry, take_cause, CellIo, Logs, Next, Window};
-use dagon_node::log_store::{LogMcu, LogStore};
+use dagon_node::log_store::LogStore;
 use dagon_port::{Flash, FlashError, FlashRegion, ResetCause};
 use dagon_proto::max_payload;
 use dagon_proto::payload::role;
@@ -81,21 +79,8 @@ const TAG: [u8; 16] = match dagon_mcu_esp32s3::TARGET_TAG_OVERRIDE {
 /// Ed25519, feeding the watchdog at every step of a check.
 const VERIFIER: Ed25519Small<fn()> = Ed25519Small::with_tick(PUBKEY, wdt::feed as fn());
 
-/// The ESP32-S3 under stage0 as the shared log store takes it.
-enum Esp32s3 {}
-
-impl LogMcu for Esp32s3 {
-    const WRITE_UNIT: usize = dagon_mcu_esp32s3::WRITE_UNIT as usize;
-    const ERASED: u8 = dagon_mcu_esp32s3::ERASED_VALUE;
-    const TRIAL_ATTEMPTS: u8 = TRIAL_ATTEMPTS;
-    const SLOT_LAYOUTS: &'static [dagon_port::timeout::SlotLayout] =
-        &dagon_mcu_esp32s3::SLOT_LAYOUTS;
-    // The definition gives stage0 no region yet.
-    const STAGE0: Option<(u32, u32)> = None;
-}
-
 type Chain = Composed<&'static Published<(), 4>, Nop, Nop, fn() -> u64>;
-type Session = Agent<LogStore<Fed, Esp32s3>, Chain, Ed25519Small<fn()>, BootCore>;
+type Session = Agent<LogStore<Fed, UnderStage0>, Chain, Ed25519Small<fn()>, BootCore>;
 
 /// The ROM's flash, feeding the watchdog before every operation and every
 /// erased sector: a slot's erase (up to 400 ms a sector) and the session's

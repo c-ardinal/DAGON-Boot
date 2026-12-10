@@ -124,6 +124,8 @@ pub const ROWS: &[Row] = &[
     row(Mcu, "id", Same),
     row(Mcu, "format", Same),
     row(Mcu, "port", Same),
+    // A project picks a profile with `port`; the profiles stay the definition's.
+    row(Mcu, "port_profile", Fixed),
     row(Mcu, "partitions", Same),
     row(Mcu, "writer.bootloader", Same),
     row(Mcu, "writer.checksums", Same),
@@ -180,6 +182,41 @@ fn shown(path: &str) -> String {
         format!("`{path}`")
     }
 }
+
+/// The MCU definition `base` on `port`: as it is when already on it, or
+/// with its `[port_profile.<port>]` merged in as an override and `port`
+/// set (the merge rules without the fields an override must keep). The
+/// result has no profiles (a profile is written against the definition's
+/// own port).
+pub fn on_port(base: &Table, port: &str) -> Result<Table, String> {
+    let mut base = base.clone();
+    let profiles = base.remove(PROFILE);
+    if base.get("port").and_then(Value::as_str) == Some(port) {
+        return Ok(base);
+    }
+    let profiles = profiles.as_ref().and_then(Value::as_table);
+    let Some(Value::Table(profile)) = profiles.and_then(|p| p.get(port)) else {
+        let known: Vec<&String> = profiles.map(|p| p.keys().collect()).unwrap_or_default();
+        return Err(format!(
+            "no [{PROFILE}.{port}] to run on port '{port}'; its profiles: {known:?}"
+        ));
+    };
+    if let Some(k) = ["port", PROFILE]
+        .into_iter()
+        .find(|k| profile.contains_key(*k))
+    {
+        return Err(format!("[{PROFILE}.{port}] writes `{k}`"));
+    }
+    // The profile is the definition's own text, so it may name what a
+    // project's override may not (its package's parts and files).
+    let mut merged =
+        table(Def::Mcu, "", &base, profile, &[]).map_err(|e| format!("[{PROFILE}.{port}]: {e}"))?;
+    merged.insert("port".into(), Value::String(port.into()));
+    Ok(merged)
+}
+
+/// An MCU definition's port profiles (`[port_profile.<port>]`).
+pub const PROFILE: &str = "port_profile";
 
 /// `over` merged into `base`, both a whole definition's table.
 pub fn merge(def: Def, base: &Table, over: &Table) -> Result<Table, String> {

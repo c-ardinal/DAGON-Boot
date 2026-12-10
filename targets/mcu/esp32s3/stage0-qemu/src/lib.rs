@@ -8,9 +8,7 @@ extern "C" {
 }
 
 /// The retained cell's place (stage0's `layout::CELL`).
-#[allow(dead_code)]
-#[path = "../../stage0/src/layout.rs"]
-mod layout;
+use dagon_mcu_esp32s3::under_stage0 as layout;
 
 /// Writes `line` (NUL-terminated) on the ROM's text output.
 pub fn say(line: &core::ffi::CStr) {

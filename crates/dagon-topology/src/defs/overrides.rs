@@ -82,7 +82,26 @@ fn merged(
         return err(label, "an override is a table");
     };
     let base: toml::Table = toml::from_str(&source.toml).or_else(|e| err(label, e.to_string()))?;
-    let table = super::merge::merge(def, &base, over).or_else(|e| err(label, e))?;
+    let mut over = over.clone();
+    // `port` picks a port profile of an MCU's definition before the rest
+    // of the override applies; the overridden definition keeps no profile
+    // (each is written against the definition as it is).
+    let base = match def {
+        Def::Mcu => {
+            let port = match over.remove("port") {
+                Some(toml::Value::String(p)) => p,
+                Some(_) => return err(label, "port is a string"),
+                None => base
+                    .get("port")
+                    .and_then(toml::Value::as_str)
+                    .unwrap_or("")
+                    .into(),
+            };
+            super::merge::on_port(&base, &port).or_else(|e| err(label, e))?
+        }
+        Def::Board => base,
+    };
+    let table = super::merge::merge(def, &base, &over).or_else(|e| err(label, e))?;
     let text = toml::to_string(&table).or_else(|e| err(label, e.to_string()))?;
     Ok((text, source.files.clone()))
 }

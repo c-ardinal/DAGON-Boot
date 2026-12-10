@@ -19,6 +19,8 @@ connected; a DAGON project for it (`topology.yaml` as
   the scenarios, in order.
 - `hwt-one-slot.toml`: a second setup, hub and seg with one app slot
   each (see One app slot).
+- `hwt-esp-stage0.toml`: the watch on DAGON's stage0 port with the hub
+  (see ESP32-S3 on the stage0 port).
 - `deploy-plan.txt`: the plan `dagon deploy` prints before it asks, as the
   CLI printed it (two nodes on 2.0.7, the package path shown as
   `<release>`); `selftest` checks the plan reader against it. DAGON's own
@@ -379,6 +381,41 @@ same slot (`active` unchanged). The hub re-enumerates twice per update
 (into its boot core, then into the new app). Restoring after a failure
 uses the last release every node took; there is no other slot to roll
 back to.
+
+## ESP32-S3 on the stage0 port
+
+The watch runs DAGON's stage0 in place of the ESP-IDF 2nd stage: stage0 at
+flash 0x0 checks and starts the boot core (in `factory`) and the app, and
+rolls a failed trial back to the confirmed app with no otadata.
+`hwt-esp-stage0.toml` checks an update, a manual rollback, a self-check
+that fails, an interrupted transfer and three writes in a row on that port.
+
+Setup: a copy of the project whose `dagon.toml` picks the port profile of
+the ESP32-S3 definition and builds the watch's app for it, then `dagon gen`
+and `dagon flash watch` (stage0, the partition table, the boot core, app
+slot A, their headers and both state logs; the dagon partition is erased
+first):
+
+```toml
+[mcu_override.esp32s3]
+port = "self-boot"
+
+[build.watch]
+# as in the project, with the app on stage0's port
+features = ["stage0"]
+```
+
+The topology's watch says `port: self-boot`, and its `recovery` tiers
+leave out `rom-coop` (the factory agent's tier, on the vendor-stage2 port
+only).
+
+```sh
+python samples/hardware-test/hwt.py run --setup samples/hardware-test/hwt-esp-stage0.toml --project <stage0 project> --dagon <dagon.exe> --key <key> --port <COMn>
+```
+
+The records of the `status` scenario show the watch's reset cause (the
+boot core passes it to the app). To go back to the ESP-IDF 2nd stage,
+`dagon flash watch` from the project without the override.
 
 ## The factory header with the dagon partition erased
 

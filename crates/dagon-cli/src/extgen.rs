@@ -437,7 +437,18 @@ fn plan_files(
     let board = n.board.as_deref().and_then(|b| reg.board(b));
     let mut plans: Vec<ImagePlan<'_>> = Vec::new();
     let mut files = Vec::new();
-    if has_boot_stage(def) {
+    // A standalone boot core (a binary the definition's part builds as it
+    // is) takes no boot crate and no extensions.
+    let standalone = has_boot_stage(def)
+        && crate::templates::standalone_boot_core(&crate::dagonsrc::root(p.src, p.base)?, &n.mcu);
+    if standalone && !mine.boot.is_empty() {
+        return Err(format!(
+            "the boot core of {} on port {} is a standalone package, so boot extensions cannot run there",
+            def.id,
+            def.port.as_str()
+        ));
+    }
+    if has_boot_stage(def) && !standalone {
         let exts = chain(found, &mine.boot, &mine.trusted)?;
         boot_trusted(&exts, &n.id)?;
         files.extend(boot_crate(n, n.board.as_deref(), &exts, found, p, fields)?);

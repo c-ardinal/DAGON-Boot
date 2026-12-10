@@ -223,6 +223,87 @@ pub(crate) fn vendor_files(
     ))
 }
 
+/// Bytes of the ESP-IDF partition table: its 32-byte entries, the rest
+/// 0xFF (no MD5 entry, which readers check only when present).
+pub(crate) const TABLE_BYTES: usize = 0xC00;
+
+/// The binary partition table of an ESP-IDF partition table CSV (`# Name,
+/// Type, SubType, Offset, Size`, offsets and sizes explicit), as the 2nd
+/// stage and espflash read it at the definition's `table_at`.
+pub(crate) fn table_bin(csv: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    for line in csv.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let f: Vec<&str> = line.split(',').map(str::trim).collect();
+        let [name, ty, sub, offset, size, ..] = f[..] else {
+            return Err(format!("partition row '{line}': 5 fields needed"));
+        };
+        let ty_n = match ty {
+            "app" => 0x00,
+            "data" => 0x01,
+            n => number(n)
+                .filter(|v| *v <= 0xFE)
+                .ok_or(format!("partition type '{n}'"))?,
+        };
+        let sub_n = match (ty_n, sub) {
+            (0x00, "factory") => 0x00,
+            (0x00, "test") => 0x20,
+            (0x00, s) if s.starts_with("ota_") => s[4..]
+                .parse::<u32>()
+                .ok()
+                .filter(|n| *n < 16)
+                .map(|n| 0x10 + n)
+                .ok_or(format!("partition subtype '{s}'"))?,
+            (0x01, "ota") => 0x00,
+            (0x01, "phy") => 0x01,
+            (0x01, "nvs") => 0x02,
+            (0x01, "coredump") => 0x03,
+            (0x01, "nvs_keys") => 0x04,
+            (0x01, "efuse") => 0x05,
+            (0x01, "spiffs") => 0x82,
+            (_, s) => number(s)
+                .filter(|v| *v <= 0xFE)
+                .ok_or(format!("partition subtype '{s}'"))?,
+        };
+        let at = number(offset).ok_or(format!("partition '{name}' offset '{offset}'"))?;
+        let len = number(size).ok_or(format!("partition '{name}' size '{size}'"))?;
+        if name.len() > 16 {
+            return Err(format!("partition name '{name}' is over 16 bytes"));
+        }
+        out.extend([0xAA, 0x50, ty_n as u8, sub_n as u8]);
+        out.extend(at.to_le_bytes());
+        out.extend(len.to_le_bytes());
+        let mut label = [0u8; 16];
+        label[..name.len()].copy_from_slice(name.as_bytes());
+        out.extend(label);
+        out.extend(0u32.to_le_bytes());
+    }
+    if out.len() >= TABLE_BYTES {
+        return Err("the partition table holds over 95 rows".into());
+    }
+    out.resize(TABLE_BYTES, 0xFF);
+    Ok(out)
+}
+
+/// `0x...`, decimal, or a K / M multiple.
+fn number(s: &str) -> Option<u32> {
+    let (digits, mul) = match s.as_bytes().last() {
+        Some(b'K' | b'k') => (&s[..s.len() - 1], 1024),
+        Some(b'M' | b'm') => (&s[..s.len() - 1], 1024 * 1024),
+        _ => (s, 1),
+    };
+    let v = match digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
+        Some(h) => u32::from_str_radix(h, 16).ok()?,
+        None => digits.parse().ok()?,
+    };
+    v.checked_mul(mul)
+}
+
 #[cfg(test)]
 // Tests set up and inspect their own scratch folders directly.
 #[allow(clippy::disallowed_methods)]
@@ -232,6 +313,66 @@ mod tests {
 
     fn s3() -> &'static McuDef {
         Registry::builtin().mcu("esp32s3").unwrap()
+    }
+
+    /// The rows as ESP-IDF's gen_esp32part.py packs them (`<2sBBLL16sL`:
+    /// magic 0xAA50, type, subtype, offset, size, name, flags).
+    #[test]
+    fn the_partition_table_is_packed_as_esp_idf_reads_it() {
+        let csv = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../targets/mcu/esp32s3/partitions.csv"),
+        )
+        .unwrap();
+        let t = table_bin(&csv).unwrap();
+        assert_eq!(t.len(), TABLE_BYTES);
+        let row = |i: usize| {
+            let r = &t[i * 32..][..32];
+            let w = |o: usize| u32::from_le_bytes(r[o..o + 4].try_into().unwrap());
+            let name =
+                String::from_utf8(r[12..28].iter().copied().take_while(|b| *b != 0).collect());
+            ((r[0], r[1], r[2], r[3]), w(4), w(8), name.unwrap(), w(28))
+        };
+        assert_eq!(
+            row(0),
+            ((0xAA, 0x50, 1, 0), 0xD000, 0x2000, "otadata".into(), 0)
+        );
+        assert_eq!(
+            row(1),
+            ((0xAA, 0x50, 0, 0), 0x1_0000, 0x10_0000, "factory".into(), 0)
+        );
+        assert_eq!(
+            row(2),
+            (
+                (0xAA, 0x50, 0, 0x10),
+                0x11_0000,
+                0x30_0000,
+                "ota_0".into(),
+                0
+            )
+        );
+        assert_eq!(
+            row(3),
+            (
+                (0xAA, 0x50, 0, 0x11),
+                0x41_0000,
+                0x30_0000,
+                "ota_1".into(),
+                0
+            )
+        );
+        assert_eq!(
+            row(4),
+            (
+                (0xAA, 0x50, 0x40, 0),
+                0x71_0000,
+                0x1_0000,
+                "dagon".into(),
+                0
+            )
+        );
+        assert!(t[5 * 32..].iter().all(|b| *b == 0xFF));
+        assert!(table_bin("x, app, ota_16, 0x0, 1K\n").is_err());
+        assert!(table_bin("x, app\n").is_err());
     }
 
     #[test]

@@ -170,13 +170,29 @@ pub(crate) fn render_deps(text: &str, src: &DagonSource, base: &Path) -> Result<
 /// package declaring `[package.metadata.dagon] bootcore = "<mcu>"` in the
 /// DAGON source at `root`, as (file, text) with `.tpl` names restored.
 pub(crate) fn boot_template(root: &Path, mcu: &str) -> Option<Vec<(String, String)>> {
-    let (dir, _) = manifests(root).into_iter().find(|(_, v)| {
-        v.get("package")
-            .and_then(|p| p.get("metadata"))
-            .and_then(|m| m.get("dagon"))
-            .and_then(|d| d.get("bootcore"))
-            .and_then(|x| x.as_str())
-            == Some(mcu)
-    })?;
-    template_for(&dir)
+    template_for(&declaring(root, "bootcore", mcu)?)
+}
+
+/// Whether the boot core of `mcu` is a standalone package in the DAGON
+/// source at `root` (`[package.metadata.dagon] standalone_bootcore =
+/// "<mcu>"`): a binary the MCU definition's `[[part]]` builds as it is,
+/// with no boot crate and no extensions.
+pub(crate) fn standalone_boot_core(root: &Path, mcu: &str) -> bool {
+    declaring(root, "standalone_bootcore", mcu).is_some()
+}
+
+/// The folder of the package declaring `[package.metadata.dagon] <key> =
+/// "<mcu>"` in the DAGON source at `root`.
+fn declaring(root: &Path, key: &str, mcu: &str) -> Option<PathBuf> {
+    manifests(root)
+        .into_iter()
+        .find(|(_, v)| {
+            v.get("package")
+                .and_then(|p| p.get("metadata"))
+                .and_then(|m| m.get("dagon"))
+                .and_then(|d| d.get(key))
+                .and_then(|x| x.as_str())
+                == Some(mcu)
+        })
+        .map(|(dir, _)| dir)
 }

@@ -619,3 +619,53 @@ what = "espflash"
 probe = ["espflash", "--version"]
 expect = "runs"
 fix = ["cargo", "install", "espflash", "--locked"]
+
+# The DAGON stage0 port (a project picks it with `[mcu_override.esp32s3]
+# port = "self-boot"`): stage0 at flash 0x0 in place of the ESP-IDF 2nd
+# stage, the boot core in factory, the two state logs in the dagon
+# partition past the header sectors (src/under_stage0.rs). The partition
+# table stays; otadata is not read.
+[port_profile.self-boot]
+layout = { stage0 = { at = 0x0, size = 0x8000 }, bootcore_log = { faces = [0x71_4000, 0x71_6000], face_size = 0x2000 }, app_log = { faces = [0x71_8000, 0x71_A000], face_size = 0x2000 } }
+# Stage0 checks the boot core under the key built into its own image; the
+# ROM loads it as an ESP image from 0x0 up to the partition table.
+stage0 = { region_bytes = 0x8000, head_bytes = 0 }
+# The app writes the other app slot and the boot core; the boot core
+# writes the app (recovery).
+writers = { dagon-unset = ["agent"], app = ["app", "bootcore"], bootcore = ["app"] }
+
+[[port_profile.self-boot.slot]]
+image = "agent"
+binding = "any"
+dagon-remove = true
+
+[[port_profile.self-boot.slot]]
+image = "bootcore"
+binding = "a"
+header = "detached"
+partition = "factory"
+header_partition = "dagon"
+header_offset = 0x2000
+
+[[port_profile.self-boot.slot_layout]]
+target = "agent"
+slot = "factory"
+dagon-remove = true
+
+[[port_profile.self-boot.slot_layout]]
+target = "bootcore"
+slot = "a"
+partition = "factory"
+start = 0x1_0000
+capacity = 0x10_0000
+header = { detached = 0x71_2000 }
+
+# A first write builds stage0 and the boot core from this package; the
+# board's recovery agent has no slot here.
+[[port_profile.self-boot.part]]
+name = "stage0"
+sub = "stage0"
+
+[[port_profile.self-boot.part]]
+name = "bootcore"
+sub = "bootcore"

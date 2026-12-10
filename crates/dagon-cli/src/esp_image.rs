@@ -304,7 +304,7 @@ pub(crate) fn check_image(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const DRAM: u32 = 0x3FCE_5700;
@@ -312,7 +312,7 @@ mod tests {
 
     /// A 32-bit little-endian Xtensa ELF with one PT_LOAD per
     /// `(paddr, bytes)`; `memsz_extra` is added to each segment's memsz.
-    fn elf(entry: u32, segs: &[(u32, &[u8])], memsz_extra: u32) -> Vec<u8> {
+    pub(crate) fn elf(entry: u32, segs: &[(u32, &[u8])], memsz_extra: u32) -> Vec<u8> {
         let mut e = vec![0x7f, b'E', b'L', b'F', 1, 1, 1, 0];
         e.resize(0x10, 0);
         e.extend(2u16.to_le_bytes());

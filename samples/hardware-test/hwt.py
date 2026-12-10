@@ -1277,6 +1277,7 @@ def selftest():
     selftest_rom_run()
     selftest_spoil()
     selftest_one_slot()
+    selftest_esp_stage0()
     selftest_tamper()
     selftest_plan()
     selftest_crate_version()
@@ -1716,6 +1717,17 @@ def selftest_one_slot():
     assert all(st.get("expect", "ok") == "ok" and "interrupt_at" not in st for st in steps), steps
 
 
+def selftest_esp_stage0():
+    """The stage0 setup writes only the watch (and the whole set at the
+    end), in its own version range."""
+    data = tomllib.loads((HERE / "hwt-esp-stage0.toml").read_text(encoding="utf-8"))
+    assert data["setup"]["nodes"] == ["watch", "hub"], data["setup"]
+    steps = [st for sc in data["scenario"] for st in sc["steps"]]
+    assert all(st.get("nodes", ["watch"]) == ["watch"] for st in steps[:-1]), steps
+    assert all(st.get("node", "watch") == "watch" for st in steps), steps
+    assert all(st["version"].startswith("2.0.6") for st in steps if "version" in st), steps
+
+
 def selftest_tamper():
     body = bytes(range(256)) * 4  # 512-byte header + 512-byte payload
     raw = bytearray(64) + body
@@ -1962,7 +1974,8 @@ def selftest_move_off():
                     before, nodes) == []
     assert move_off({"do": "deploy", "version": "2.0.3", "nodes": ["watch"], "expect": "stopped"},
                     before, nodes) == []
-    assert all(MOVE_OFF != s["version"] for f in ("hwt.toml", "hwt-fan.toml", "hwt-one-slot.toml")
+    assert all(MOVE_OFF != s["version"]
+               for f in ("hwt.toml", "hwt-fan.toml", "hwt-one-slot.toml", "hwt-esp-stage0.toml")
                for sc in tomllib.loads((HERE / f).read_text(encoding="utf-8"))["scenario"]
                for s in sc["steps"] if "version" in s)
 

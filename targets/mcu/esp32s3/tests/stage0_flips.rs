@@ -1,6 +1,6 @@
 //! One bit of the flash turns over while the node is off (a cell that lost
 //! its charge, a write disturbed), on the ESP32-S3 in stage0's layout
-//! (stage0/src/layout.rs, checked on the board): in the boot core's and
+//! (`dagon_mcu_esp32s3::under_stage0`, checked on the board): in the boot core's and
 //! both apps' detached headers and bodies and in the written part of both
 //! logs. Stage0's decision (`dagon_core::bootcore::start_handed`, with and
 //! without the boot core's request for the app) never starts the image
@@ -13,9 +13,7 @@
 //! other MCUs is `an_image_with_a_flipped_bit_is_never_started` in their
 //! tests/explore.rs.
 
-#[allow(dead_code)]
-#[path = "../stage0/src/layout.rs"]
-mod layout;
+use dagon_mcu_esp32s3::under_stage0 as layout;
 
 use std::cell::Cell;
 use std::collections::BTreeMap;

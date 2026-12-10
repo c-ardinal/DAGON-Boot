@@ -39,6 +39,7 @@ pub mod rwdt;
 pub mod serve;
 pub mod store;
 pub mod trial;
+pub mod under_stage0;
 pub mod wifi;
 
 #[cfg(all(target_arch = "xtensa", feature = "hal"))]
@@ -101,6 +102,14 @@ pub const fn target_tag(board_default: &str) -> [u8; 16] {
     })
 }
 
+/// The port the node's images boot through: DAGON's stage0 and boot core
+/// (the `stage0` feature, `under_stage0`) or the ESP-IDF 2nd stage.
+pub const PORT_KIND: u8 = if cfg!(feature = "stage0") {
+    port_kind::SELF_BOOT
+} else {
+    port_kind::VENDOR_STAGE2
+};
+
 /// Agent identity of a node that is not the coordinator; `mode` is
 /// `payload::mode::APP` or `AGENT`.
 pub fn config(mode: u8, target_tag: [u8; 16]) -> Config {
@@ -111,7 +120,7 @@ pub fn config(mode: u8, target_tag: [u8; 16]) -> Config {
 pub fn config_as(mode: u8, target_tag: [u8; 16], role: u8) -> Config {
     Config {
         mcu_id: MCU_ID,
-        port_kind: port_kind::VENDOR_STAGE2,
+        port_kind: PORT_KIND,
         target_tag,
         role,
         mode,

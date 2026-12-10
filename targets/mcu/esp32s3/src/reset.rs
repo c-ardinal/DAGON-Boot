@@ -7,7 +7,7 @@
 use dagon_port::ResetCause;
 
 /// The retained word of the carried cause: the RTC slow memory word below
-/// stage0's cell (`stage0/src/layout.rs`), which a reset keeps and no app
+/// stage0's cell ([`crate::under_stage0`]), which a reset keeps and no app
 /// segment may load over.
 pub const CARRIED_CAUSE: u32 = 0x5000_1FF4;
 

@@ -1017,3 +1017,64 @@ fn boards_imported_from_zephyr_load_as_project_boards() {
     let b = reg.board("nucleo-f401re-zephyr").unwrap();
     assert_eq!((b.mcu.as_str(), b.flash_bytes), ("stm32f401re", 0x8_0000));
 }
+
+#[test]
+fn port_picks_the_definitions_port_profile() {
+    let r = load("profile", "[mcu_override.esp32s3]\nport = \"self-boot\"\n").unwrap();
+    let m = r.mcu("esp32s3").unwrap();
+    assert_eq!(m.port, PortKind::SelfBoot);
+    assert!(m.port_profiles.is_empty());
+    let images: Vec<ImageKind> = m.slot_defs.iter().map(|s| s.image).collect();
+    assert_eq!(images, [ImageKind::App, ImageKind::Bootcore]);
+    assert_eq!(m.layout.stage0.map(|r| (r.at, r.size)), Some((0x0, 0x8000)));
+    assert!(m.has_dagon_boot_loader());
+    // The rest of the override applies on top of the profile.
+    let r = load(
+        "profile-more",
+        "[mcu_override.esp32s3]\nport = \"self-boot\"\n\n[[mcu_override.esp32s3.slot]]\n\
+         image = \"bootcore\"\nbinding = \"a\"\nheader_offset = 0x3000\n\n\
+         [[mcu_override.esp32s3.slot_layout]]\n\
+         target = \"bootcore\"\nslot = \"a\"\nheader = { detached = 0x71_3000 }\n",
+    )
+    .unwrap();
+    let l = r.mcu("esp32s3").unwrap();
+    let core = l
+        .slot_layouts
+        .iter()
+        .find(|s| s.target == slot_layout::TargetName::Bootcore)
+        .unwrap();
+    assert_eq!(
+        core.header,
+        slot_layout::HeaderDef::Detached {
+            detached: 0x71_3000
+        }
+    );
+    // Its own port changes nothing but the profiles it drops.
+    let same = load(
+        "profile-same",
+        "[mcu_override.esp32s3]\nport = \"vendor-stage2\"\n",
+    )
+    .unwrap();
+    let mut own = builtin_mcu("esp32s3");
+    own.port_profiles.clear();
+    assert_eq!(same.mcu("esp32s3").unwrap(), &as_project(own));
+}
+
+#[test]
+fn a_port_without_a_profile_or_a_profile_writing_its_port_is_refused() {
+    refused(
+        "no-profile",
+        "[mcu_override.rp2040]\nport = \"vendor-stage2\"\n",
+        "no [port_profile.vendor-stage2]",
+    );
+    refused(
+        "not-text",
+        "[mcu_override.esp32s3]\nport = 1\n",
+        "port is a string",
+    );
+    let base: toml::Table = "port = \"a\"\n[port_profile.b]\nport = \"c\"\n"
+        .parse()
+        .unwrap();
+    let e = super::merge::on_port(&base, "b").unwrap_err();
+    assert!(e.contains("writes `port`"), "{e}");
+}

@@ -775,8 +775,9 @@ fn a_node_crate_starts_from_its_packages_lock() {
     // Another DAGON source: the old lock goes, the package's comes back.
     let manifest = base.join("nodes/seg/Cargo.toml");
     let text = read(&base, "nodes/seg/Cargo.toml");
-    let path = format!("{:?}", board.to_string_lossy());
-    let moved = text.replace(&path, "\"../elsewhere\"");
+    let mut doc: toml_edit::DocumentMut = text.parse().unwrap();
+    doc["dependencies"]["dagon-board-nucleo-f401re"]["path"] = toml_edit::value("../elsewhere");
+    let moved = doc.to_string();
     assert_ne!(moved, text);
     std::fs::write(&manifest, moved).unwrap();
     gen(reg, &base, &sample(), &src, &only, false).unwrap();

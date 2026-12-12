@@ -260,6 +260,27 @@ pub mod trial {
     }
 }
 
+/// The cell a measuring stage0 or boot core leaves its value in for the
+/// app (`dagon_mcu_common::boot_measure`) in the watchdog's SCRATCH2 and
+/// SCRATCH3: kept like the trial cell's (every reset but power-on and the
+/// RUN pin); nothing else uses them (the boot ROM uses SCRATCH4-7).
+pub mod measure_cell {
+    const SCRATCH: [*mut u32; 2] = [0x4005_8014 as *mut u32, 0x4005_8018 as *mut u32];
+
+    pub fn read() -> [u32; 2] {
+        // SAFETY: fixed RP2040 watchdog scratch registers; reading has no
+        // side effect.
+        SCRATCH.map(|r| unsafe { r.read_volatile() })
+    }
+
+    pub fn write(cell: [u32; 2]) {
+        for (r, w) in SCRATCH.into_iter().zip(cell) {
+            // SAFETY: as above; only this cell uses SCRATCH2-3.
+            unsafe { r.write_volatile(w) };
+        }
+    }
+}
+
 /// Starts the image whose vector table is at XIP address `body`.
 /// Interrupts must not be in use (NVIC enables and pendings are cleared).
 pub fn jump(body: u32) -> ! {

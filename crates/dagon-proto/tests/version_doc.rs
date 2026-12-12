@@ -3,6 +3,7 @@
 //! it: an id added to one side only fails here.
 
 use dagon_format::Version;
+use dagon_proto::measured;
 use dagon_proto::payload::{version_id, VersionResp, VersionSlots};
 use dagon_proto::table;
 
@@ -54,8 +55,14 @@ fn every_id_the_reply_encodes_is_in_the_table() {
             f.num
         );
     }
-    // Every number of the set is the command's own (1 to 31).
-    assert!(version_id::TABLE.iter().all(|(t, _)| (1..=31).contains(t)));
+    // Every number of the set is the command's own (1 to 31, which CAPS
+    // says), but the measurement records: past them, where no extension's
+    // Diagnostics answers, and still a one-byte key.
+    let records = [measured::ERASE, measured::MASKED, measured::BOOT];
+    assert!(records.iter().all(|t| (32..64).contains(t)));
+    assert!(version_id::TABLE
+        .iter()
+        .all(|(t, _)| (1..=31).contains(t) || records.contains(t)));
     let mut b = [0u8; 128];
     let full = VersionResp {
         wire: Some(2),

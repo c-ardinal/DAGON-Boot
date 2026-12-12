@@ -474,26 +474,36 @@ then writes the node's normal build back through `dagon flash` again. The
 node is erased by both writes: it comes back on its first-install state, so
 run `hwt.py` after measuring, not in between.
 
+Every value comes back over the node's own link: the node's app reports
+what its measuring build keeps in VERSION (lifecycle-events 5.4, numbers
+0x20 to 0x22), `dagon status` prints it on the node's `measured:` line,
+by its topology id, and the script reads that line (`--hub-port` names the
+port `dagon status` uses, found by itself when left out). A node behind
+the hub is read through the hub as for any other request. No board needs
+a debug probe or a person counting blinks; with a probe (the node's writer
+is probe-rs, or `--probe` with `--chip`) the app measurements are read by
+symbol instead.
+
 ```sh
 # stage0's signature check of the boot core (each built-in MCU with a stage0)
 python samples/hardware-test/measure.py stage0-verify --project <project> --dagon <dagon.exe> --node seg --key <secret key file> [--probe <sel>]
 python samples/hardware-test/measure.py stage0-verify --project <project> --dagon <dagon.exe> --node hub --key <secret key file> --drive <UF2 drive>
-python samples/hardware-test/measure.py stage0-verify ... --node hub --drive <UF2 drive> --probe <sel> --chip RP2040
 
 # each boot core's listen window and its boot decision
 python samples/hardware-test/measure.py listen-time --project <project> --dagon <dagon.exe> --node seg --key <secret key file> [--probe <sel>]
 python samples/hardware-test/measure.py decide-time --project <project> --dagon <dagon.exe> --node seg --key <secret key file> [--probe <sel>]
 python samples/hardware-test/measure.py listen-time ... --node hub --drive <UF2 drive>
-python samples/hardware-test/measure.py decide-time ... --node hub --drive <UF2 drive> [--probe <sel> --chip RP2040]
+python samples/hardware-test/measure.py decide-time ... --node hub --drive <UF2 drive>
 
-# the longest time DAGON's own code masks interrupts (a probe reads it)
+# the longest time DAGON's own code masks interrupts
 python samples/hardware-test/measure.py masked-time --project <project> --dagon <dagon.exe> --node seg --key <secret key file> [--probe <sel>]
 python samples/hardware-test/measure.py masked-time ... --node hub --drive <UF2 drive>
+python samples/hardware-test/measure.py masked-time ... --node watch --port <COMn> [--hub-port <COMm>]
 
 # what one flash erase costs: its time, the watchdog margin, the link's recovery
 python samples/hardware-test/measure.py erase-time --project <project> --dagon <dagon.exe> --node seg --key <secret key file> [--probe <sel>]
 python samples/hardware-test/measure.py erase-time ... --node hub --drive <UF2 drive>
-python samples/hardware-test/measure.py erase-time ... --node watch --probe <sel> --chip esp32s3 --port <COMn>
+python samples/hardware-test/measure.py erase-time ... --node watch --port <COMn> [--hub-port <COMm>]
 
 # the execution model's budgets per MCU from the records of those runs
 python samples/hardware-test/measure.py budgets ~/dagon-measure
@@ -512,14 +522,11 @@ python samples/hardware-test/measure.py selftest
 ```
 
 - `stage0-verify`: stage0 with `verify-time` times its check of the boot
-  core and starts no core. Through a debug probe (the node's writer is
-  probe-rs, or `--probe` with `--chip`, e.g. `--chip RP2040`, on a UF2
-  node: the write still goes to `--drive`, the probe only reads) it reads
-  `DAGON_VERIFY_CYCLES` and
-  `DAGON_VERIFY_COUNT` and gives the seconds at the clock the build chose
-  (`clock.rs` of the build). Without one it asks for the blink code on the
-  board's diagnostic output: the fast blinks between two dark pauses, in
-  tenths of a second, rounded up. The project must build from a DAGON clone
+  core (`DAGON_VERIFY_CYCLES`, `DAGON_VERIFY_COUNT`), leaves the longest
+  and the count in the retained cell, and starts what it chose as a
+  normal stage0 does; the app reports them (`boot verify value=<cycles>
+  count=<n>`). The script gives the seconds at the clock the build chose
+  (`clock.rs` of the build). The project must build from a DAGON clone
   (`[dagon] path`): the feature goes into that clone's stage0 Cargo.toml.
 - `boot-time`: no hardware. From the records of `stage0-verify` and
   `decide-time` runs, each node's longest stage0 check of its boot core
@@ -528,35 +535,36 @@ python samples/hardware-test/measure.py selftest
   design's first target of 100 ms for a boot of a confirmed slot cannot be
   kept even by the SHA-256 alone (V1: the verify step of a write takes
   0.7 s to 1.3 s on the boards), so V2 stays and each node's measured sum
-  is its target. A blink code counts as its upper bound. The sum uses the
-  unrounded values (stage0's cycles over its clock where the record has
-  them); the table shows the values to 0.01 ms. A node that lacks either
-  record has no sum.
+  is its target. A blink code in a record taken before the link readout
+  counts as its upper bound. The sum uses the unrounded values (stage0's
+  cycles over its clock where the record has them); the table shows the
+  values to 0.01 ms. A node that lacks either record has no sum.
 - `listen-time`: the boot core with `listen-time` keeps the microseconds
-  from its start to the end of the listen window in `DAGON_LISTEN_US` and
-  stays there. PASS when it is at most the node's `listen_window_ms` + 10 ms
-  (`boot/<id>/mcu.toml`, 50 when left out).
+  from its start to the end of the listen window (`DAGON_LISTEN_US`),
+  leaves them in the retained cell and goes on to start the app, which
+  reports them (`boot listen value=<us>`). PASS when it is at most the
+  node's `listen_window_ms` + 10 ms (`boot/<id>/mcu.toml`, 50 when left
+  out).
 - `decide-time`: the boot core with `decide-time` keeps the microseconds
   its boot decision took, the signature check of the app it starts
-  included, in `DAGON_DECIDE_US` and stays there: the time the boot core's
-  check adds to every boot. It has no limit of its own (the check feeds the
-  watchdog); PASS when a decision was taken, with the seconds recorded.
-- Both boot core measurements read the value through a debug probe (on a
-  UF2 node `--probe` with `--chip`). Without one, an RP2040 boot core
-  blinks it on the light its board names in `[boot] led` (on the Waveshare
-  RP2040-Touch-LCD-1.28 that is the display backlight, GPIO25, not a
-  separate LED; a board without `[boot] led` shows nothing and is read
-  only by a probe): the milliseconds,
-  rounded up, one blink group per decimal digit, most significant first,
-  ten blinks for a 0, groups apart by a short dark gap and the whole
-  number repeated after a long dark pause. The script asks for the counts
-  in order (`5 2` is 52 ms). Their feature goes into the default line of
-  the node's boot crate (`boot/<id>/Cargo.toml`), which declares
-  `listen-time` and `decide-time` itself: such a line keeps the boot
-  crate's checked dependency graph (`graph.stamp`), as the check covered
-  every feature. A boot crate written before it declared them is refused
-  before any write: run `dagon gen` first. They wait out stage0's check
-  first, which takes seconds on an RP2040 without a crystal.
+  included (`DAGON_DECIDE_US`), the same way (`boot decide value=<us>`):
+  the time the boot core's check adds to every boot. It has no limit of
+  its own (the check feeds the watchdog); PASS when a decision was taken,
+  with the seconds recorded.
+- The retained cell is two words the chip keeps through the jumps from
+  stage0 to the boot core to the app (the RP2040's watchdog SCRATCH2-3,
+  the F401's RTC backup registers BKP2R-BKP3R); the app takes it at its
+  start, so it reports the step of its own boot only. The boot core
+  measurements' feature goes into the default line of the node's boot
+  crate (`boot/<id>/Cargo.toml`), which declares `listen-time` and
+  `decide-time` itself: such a line keeps the boot crate's checked
+  dependency graph (`graph.stamp`), as the check covered every feature. A
+  boot crate written before it declared them is refused before any write:
+  run `dagon gen` first. The script waits out stage0's check and the boot
+  first, which takes seconds on an RP2040 without a crystal, and asks
+  `dagon status` again while the node is still starting. The ESP32-S3's
+  stage0 is measured by `esp_stage0.py` (below), which reads its records
+  off the ROM's text output.
 
 - `masked-time`: the node's app (dagon.toml `[build.<id>] package`) with
   its MCU package's `masked-time` times every critical section of DAGON's
@@ -564,17 +572,12 @@ python samples/hardware-test/measure.py selftest
   places DAGON's own code masks interrupts (an ESP32-S3 has no guard, so
   only the push), and
   keeps the longest in `DAGON_MASKED_MAX_US` (the number timed in
-  `DAGON_MASKED_COUNT`). Once the node runs, the script asks you to talk
-  to it for a while without writing it (`dagon status` a few times), then
-  reads both by probe. Without one, an RP2040 app blinks the microseconds
-  on its board's diagnostic LED 180 s after it starts (the display
-  backlight on the Waveshare hub; the groups the boot core
-  measurements blink, the app still running) and the script asks for
-  the counts. An ESP32-S3 app blinks nothing: read it with `--probe` and
-  `--chip esp32s3` over the chip's built-in USB JTAG (the USB connector
-  the node's usb-cdc link uses), and name the serial port the node is
-  written through with `--port` (without a terminal `dagon flash` chooses
-  none among several). The firmware times the work inside each section, not the
+  `DAGON_MASKED_COUNT`; `masked max_us=<us> count=<n>`). Once the node
+  runs, the script asks you to talk to it for a while without writing it
+  (`dagon status` a few times), then reads both when you press Enter. On
+  an ESP32-S3 name the serial port the node is written through with
+  `--port` (without a terminal `dagon flash` chooses none among several).
+  The firmware times the work inside each section, not the
   masking around it, so the value to write is the worst plus a margin:
   twice the worst, at least 10 us more. PASS when a section was timed and
   that value is at most 1000 us; the record gives the
@@ -589,24 +592,20 @@ python samples/hardware-test/measure.py selftest
   cycle counter, which counts through the flash stall, so this is the
   timer's continuation; the RP2040 and ESP32-S3 time on the timer itself,
   0); `DAGON_FEED_GAP_MAX_MS`, the longest time between two feeds of the
-  hardware watchdog; and `DAGON_RECOVER_MAX_MS`, the longest time from the
+  hardware watchdog; `DAGON_RECOVER_MAX_MS`, the longest time from the
   end of an erase to the reply after it having left (the parent's retry
-  answered). Once the node runs confirmed (`dagon status`), start writing
-  an image to it from another terminal (`dagon deploy` or the usual write)
-  and stop that write with Ctrl-C once it shows the node's transfer: the
-  erase is done by then, and a write that finishes restarts the node,
-  which loses the records. Then press Enter for the probe read. Without a
-  probe, an RP2040 app blinks seven values on its diagnostic LED 30 s after
-  the last erase, each after a dark pause (6 s before the first, 2 s
-  before the others): the longest erase in ms, the clock lost in ms, the
-  longest feed gap, the recovery, and the three bytes of the flash chip's
-  JEDEC ID (maker, memory type, capacity; `DAGON_FLASH_JEDEC`); the script
-  asks for the groups of each and records the ID as `flash_jedec` (for
-  example `EF4018`, a Winbond W25Q128JV) with the capacity it names
-  (`flash_capacity_bytes`). That ID names the board's flash part, whose
-  datasheet tSE (sector erase, maximum) is the `unit_max_ms` to write in
-  the board's `[flash]`. An ESP32-S3 is read with `--probe` and `--chip esp32s3` as for
-  `masked-time`. PASS when an erase was timed, the longest is at most the
+  answered); and `DAGON_FLASH_JEDEC`, the JEDEC ID the flash chip
+  answered (`erase max_us=... flash_jedec=0x00ef4018`). Once the node runs
+  confirmed (`dagon status`), start writing an image to it from another
+  terminal (`dagon deploy` or the usual write) and stop that write with
+  Ctrl-C once it shows the node's transfer: the erase is done by then, and
+  a write that finishes restarts the node, which loses the records. Then
+  press Enter. The record gives the ID as `flash_jedec` (for example
+  `EF4018`, a Winbond W25Q128JV) with the capacity it names
+  (`flash_capacity_bytes`); 0 where the MCU reads none (an internal
+  flash). That ID names the board's flash part, whose datasheet tSE
+  (sector erase, maximum) is the `unit_max_ms` to write in the board's
+  `[flash]`. PASS when an erase was timed, the longest is at most the
   definition's `unit_max_ms` (the board's `[flash] erase_regions` over the
   MCU's, `boot/<id>/board.toml` and `mcu.toml`), the watchdog's confirmed
   period less the longest feed gap (recorded with the clock the erases
@@ -629,12 +628,12 @@ Ctrl-C (`Cargo.toml.measure-backup` holds the original until then).
 A measurement that fails part way still writes the normal build back.
 Records go to `<out>/<yyyymmdd-hhmmss>/` (default `~/dagon-measure/`):
 `steps.json` (each command, the ELF and the symbol addresses, the words
-read) and `result.json` (the value, its limit, PASS / FAIL, whether the
+or the `measured:` record read) and `result.json` (the value, its limit, PASS / FAIL, whether the
 normal build went back). Exit code: 0 PASS, 1 FAIL with the normal build
 back, 2 the normal build could not be written back.
 
-After a run on a Cortex-M chip (`--chip` or a probe-rs writer) the core is
-let go through the probe whatever the result: no vector catch (DEMCR 0)
+After a run on a Cortex-M chip with a probe (`--chip` or a probe-rs
+writer) the core is let go through the probe whatever the result: no vector catch (DEMCR 0)
 and debug off (DHCSR). A debug session stopped by force (a `probe-rs
 attach` killed by a timeout) was seen to leave the catch on reset and the
 core halted, so the node answered nothing after its next reset (issue

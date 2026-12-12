@@ -213,8 +213,14 @@ fn agent(
     let events = EVENTS.init(published(now_us));
     let (chain, reader) = node_chain(events, board, exts, self_check, now_us, periods);
     let verifier = Ed25519Compact::new(crate::PUBKEY);
-    #[allow(unused_mut)]
     let mut agent = Agent::new(config(tag), verifier, store, chain);
+    // What a measuring stage0 or boot core left, and this build's records,
+    // in VERSION.
+    dagon_node::measured::take_boot(
+        crate::trial::measure_cell::read,
+        crate::trial::measure_cell::write,
+    );
+    agent.report_measures(dagon_node::measured::insert);
     #[cfg(feature = "conform")]
     agent.also_serves(dagon_conform::node::CMDS);
     (agent, reader)

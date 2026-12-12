@@ -37,12 +37,14 @@ image-bootcore = []
 # The boot core's measuring builds (dagon-mcu-common's boot_time).
 boot-time = ["dagon-mcu-common/boot-time"]
 # An app built to measure how long DAGON's own code masks interrupts
-# (dagon-node's masked_time): the longest in DAGON_MASKED_MAX_US.
+# (dagon-node's masked_time): the longest in DAGON_MASKED_MAX_US, which
+# VERSION reports (dagon status, its `measured:` line).
 masked-time = ["dagon-node/masked-time"]
 # An app built to measure what one flash erase costs (dagon-node's
 # erase_time): the longest erase on the cycle counter, the time the
 # embassy-time clock lost over one, the longest watchdog feed gap and the
-# link's recovery, for the ST-LINK to read.
+# link's recovery, which VERSION reports (dagon status, its `measured:`
+# line).
 erase-time = ["node", "dagon-node/erase-time"]
 
 [dependencies]

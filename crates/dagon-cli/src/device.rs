@@ -1,6 +1,7 @@
 //! `status`, `apply`, `rollback`: thin shells over
 //! dagon-host on the hub's serial port.
 
+use dagon_proto::measured::{boot_kind, Measures};
 use std::path::{Path, PathBuf};
 
 use dagon_format::header::port_kind;
@@ -187,10 +188,13 @@ pub fn status(a: &StatusArgs) -> Res {
         )
     );
     let port = Some(hub.hello.port_kind);
-    println!(
-        "{}",
-        version_line("hub", block_on(host.version(Target::Local)), port, hub_rows)
-    );
+    let v = block_on(host.version_measured(Target::Local));
+    // The records by the hub's topology id, as every node's.
+    let hub_id = t
+        .as_ref()
+        .and_then(dagon_topology::reach_root)
+        .unwrap_or("hub");
+    print_versions(("hub", hub_id), v, port, hub_rows);
     let Some(t) = t else {
         return Ok(());
     };
@@ -203,8 +207,8 @@ pub fn status(a: &StatusArgs) -> Res {
                     let core = block_on(host.boot_core_status(to));
                     println!("{}", core_line(&id, core, rows));
                     let port = Some(s.hello.port_kind);
-                    let v = block_on(host.version(to));
-                    println!("{}", version_line(&id, v, port, rows));
+                    let v = block_on(host.version_measured(to));
+                    print_versions((&id, &id), v, port, rows);
                 }
                 Err(e) => {
                     // What the relaying node that reaches it, at any
@@ -274,6 +278,52 @@ pub(crate) fn target_of(reg: &Registry, t: &Topology, node: &str) -> Result<Targ
 fn hub_rows(reg: &Registry, t: &Topology) -> Option<Rows> {
     let id = dagon_topology::reach_root(t)?;
     Rows::of(reg, &t.node(id)?.mcu)
+}
+
+/// `dagon status`'s VERSION line of the node it calls `name`, then its
+/// `measured:` line, by its topology id `id`, when its build reports
+/// records.
+fn print_versions<E: std::fmt::Debug>(
+    (name, id): (&str, &str),
+    r: Result<Option<(VersionResp, Measures)>, dagon_host::Error<E>>,
+    port: Option<u8>,
+    rows: Option<&Rows>,
+) {
+    let measured = r
+        .as_ref()
+        .ok()
+        .and_then(|v| measured_line(id, &v.as_ref()?.1));
+    println!(
+        "{}",
+        version_line(name, r.map(|v| v.map(|(v, _)| v)), port, rows)
+    );
+    if let Some(m) = measured {
+        println!("{m}");
+    }
+}
+
+/// The records a measuring build reports (VERSION 0x20 to 0x22), one
+/// group per record, `key=value` each, in the units the firmware keeps:
+/// `seg: measured: erase max_us=412345 count=3 lost_max_us=0
+/// feed_gap_max_ms=450 recover_max_ms=12 flash_jedec=0x00ef4018; boot
+/// listen value=52000 count=1` (samples/hardware-test measure.py reads
+/// it). `None` for a build that reports none.
+pub(crate) fn measured_line(name: &str, m: &Measures) -> Option<String> {
+    let mut groups = Vec::new();
+    if let Some(e) = m.erase {
+        groups.push(format!(
+            "erase max_us={} count={} lost_max_us={} feed_gap_max_ms={} recover_max_ms={} flash_jedec={:#010x}",
+            e.max_us, e.count, e.lost_max_us, e.feed_gap_max_ms, e.recover_max_ms, e.flash_jedec
+        ));
+    }
+    if let Some(k) = m.masked {
+        groups.push(format!("masked max_us={} count={}", k.max_us, k.count));
+    }
+    if let Some(b) = m.boot {
+        let kind = boot_kind::name(b.kind).map_or_else(|| b.kind.to_string(), str::to_string);
+        groups.push(format!("boot {kind} value={} count={}", b.value, b.count));
+    }
+    (!groups.is_empty()).then(|| format!("{name}: measured: {}", groups.join("; ")))
 }
 
 /// The VERSION line of `dagon status` and `dagon doctor`: stage0, boot
@@ -986,6 +1036,49 @@ mod tests {
         assert_eq!(
             none,
             "watch: boot core not written through releases on this node"
+        );
+    }
+
+    #[test]
+    fn measured_line_shows_each_record_a_build_reports() {
+        use dagon_proto::measured::{Boot, Erase, Masked};
+        assert_eq!(measured_line("seg", &Measures::NONE), None);
+        let m = Measures {
+            erase: Some(Erase {
+                max_us: 412_345,
+                count: 3,
+                lost_max_us: 0,
+                feed_gap_max_ms: 450,
+                recover_max_ms: 12,
+                flash_jedec: 0x00EF_4018,
+            }),
+            masked: Some(Masked {
+                max_us: 12,
+                count: 3_456,
+            }),
+            boot: Some(Boot {
+                kind: boot_kind::DECIDE,
+                value: 61_000,
+                count: 1,
+            }),
+        };
+        assert_eq!(
+            measured_line("seg", &m).unwrap(),
+            "seg: measured: erase max_us=412345 count=3 lost_max_us=0 feed_gap_max_ms=450 \
+             recover_max_ms=12 flash_jedec=0x00ef4018; masked max_us=12 count=3456; \
+             boot decide value=61000 count=1"
+        );
+        let unknown = Measures {
+            boot: Some(Boot {
+                kind: 9,
+                value: 1,
+                count: 1,
+            }),
+            ..Measures::NONE
+        };
+        assert_eq!(
+            measured_line("hub", &unknown).unwrap(),
+            "hub: measured: boot 9 value=1 count=1"
         );
     }
 

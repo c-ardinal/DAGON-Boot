@@ -314,9 +314,10 @@ flash_bytes = 3_097
 stack_bytes = 277
 ram_bytes = 0
 
-# The relay firmware: 9_402 / 528 / 0.
+# The relay firmware: 10_630 / 528 / 0 (flash with VERSION's measurement
+# records, which the relay reports as every node app does).
 [codec.relay]
-flash_bytes = 9_990
+flash_bytes = 11_295
 stack_bytes = 561
 ram_bytes = 0
 

@@ -7,6 +7,7 @@ use dagon_format::header::{self, image_kind, slot_binding, ImageHeader, HEADER_S
 use dagon_format::{CryptoProvider, Digest, FormatError, SigVerifier, Software};
 use dagon_port::SlotStore;
 use dagon_proto::handler::{self, Ceiling, Handler};
+use dagon_proto::measured;
 use dagon_proto::payload::{
     self, mode, phase, reboot_mode, target, CapsReq, CapsResp, CmdSet, HelloReq, HelloResp, Peer,
     PeerLog, SetPending, Show, SlotState, StatusResp, VersionResp, VersionSlots, XferBegin,
@@ -27,6 +28,14 @@ use core::marker::PhantomData;
 pub const IDLE_TIMEOUT_MS: u32 = 10_000;
 
 const RESP_BUF: usize = frame_len(1 + StatusResp::MAX_LEN);
+// A measuring app's largest record fits after the whole summary set,
+// for a requester that takes the buffer (`Agent::report_measures`).
+const _: () = assert!(StatusResp::MAX_LEN >= VersionResp::MAX_LEN + 2 + measured::Erase::LEN);
+
+/// What a measuring build adds to VERSION ([`Agent::report_measures`]):
+/// given the body's room and its length, the length with the records put
+/// in (`dagon_proto::measured::Measures::insert`).
+pub type Measured = fn(&mut [u8], usize) -> usize;
 // The largest reply body is STATUS's; VERSION's and HELLO's fit the same buffer.
 const _: () = assert!(VersionResp::MAX_LEN <= StatusResp::MAX_LEN);
 const _: () = assert!(HelloResp::MAX_LEN <= StatusResp::MAX_LEN);
@@ -132,6 +141,9 @@ pub struct Agent<
     /// STATUS `child_resets`: the reset line operations of
     /// [`Agent::child_control`] since this start, per link.
     child_resets: [payload::ChildResets; payload::CHILD_RESET_LINKS],
+    /// The records of a measuring build VERSION reports
+    /// ([`Agent::report_measures`]; an app's session only).
+    measures: Option<Measured>,
 }
 
 /// A handled request: the length of the reply's body, and the delay of
@@ -260,6 +272,7 @@ impl<
             front: CmdSet::EMPTY,
             reset_cause: payload::reset_cause::NONE,
             child_resets: [payload::ChildResets::default(); payload::CHILD_RESET_LINKS],
+            measures: None,
         };
         agent.opened();
         agent
@@ -288,6 +301,15 @@ impl<
     /// cleared) its reset flags: STATUS reports it from now on.
     pub fn note_reset(&mut self, cause: dagon_port::ResetCause) {
         self.reset_cause = cause.code();
+    }
+
+    /// VERSION puts in what `measures` adds at each request (numbers
+    /// 0x20 to 0x22, `dagon_proto::measured`), within the room the
+    /// requester takes: a measuring build's records, read by the host over
+    /// this link. Only an app's session reports them. A firmware that never
+    /// calls this links none of the records' code.
+    pub fn report_measures(&mut self, measures: Measured) {
+        self.measures = Some(measures);
     }
 
     fn opened(&mut self) {
@@ -729,11 +751,25 @@ impl<
             app_slots: Some(VersionSlots::of(&self.images.status())),
         };
         noted(self.requests.version_asked(&mut self.chain));
-        let n = resp.encode(self.body()).expect("fits");
+        let mut n = resp.encode(self.body()).expect("fits");
+        if let Some(measures) = self.measures.filter(|_| W::APP) {
+            n = measures(self.version_room(), n);
+        }
         if D::VERSION_IDS.is_empty() {
             return Ok((n, None));
         }
         Ok((self.diagnosed(n), None))
+    }
+
+    /// The room for VERSION's body on the link of the request: within
+    /// what the requester takes, and the buffer past the status less the
+    /// frame's own bytes after it.
+    fn version_room(&mut self) -> &mut [u8] {
+        let taken = self.ceiling_on(self.on).bytes().saturating_sub(1);
+        let framed = RESP_BUF - frame_len(1);
+        let body = &mut self.links[self.on].resp[P::PAYLOAD_AT + 1..];
+        let end = body.len().min(taken).min(framed);
+        &mut body[..end]
     }
 
     /// The VERSION body of `n` bytes with the fields the diagnostics

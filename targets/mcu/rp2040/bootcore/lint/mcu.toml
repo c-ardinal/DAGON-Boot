@@ -57,7 +57,7 @@ ram_bytes = 0
 stack_bytes = 277
 
 [codec.relay]
-flash_bytes = 9990
+flash_bytes = 11295
 ram_bytes = 0
 stack_bytes = 561
 

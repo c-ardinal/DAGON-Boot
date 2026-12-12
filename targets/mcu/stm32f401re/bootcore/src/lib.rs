@@ -41,12 +41,6 @@
 //! pending, it records the rollback. Built for boot core slot A, or B with
 //! `slot-b`.
 #![no_std]
-// A measuring build stops after the step it measures: the code after it
-// is unused there.
-#![cfg_attr(
-    any(feature = "listen-time", feature = "decide-time"),
-    allow(unreachable_code, unused_variables, unused_mut)
-)]
 
 use core::panic::PanicInfo;
 
@@ -107,19 +101,6 @@ fn SysTick() {}
 /// The longest the listen window and update mode sleep before they feed
 /// the watchdog again: a quarter of the period it runs with.
 const FEED_EVERY_MS: u32 = board::TRIAL_WDT_MS / 4;
-
-/// A measuring build's wait between feeds while it holds its record
-/// (`boot_time::hold`): a cycle-counted delay of [`FEED_EVERY_MS`], which
-/// fetches only instructions, so the debug probe reads the record
-/// (a loop of watchdog stores alone kept SWD at `SwdDpWait`).
-#[cfg(any(feature = "listen-time", feature = "decide-time"))]
-fn hold_pause() {
-    cortex_m::asm::delay(
-        FEED_EVERY_MS
-            .saturating_mul(1000)
-            .saturating_mul(CYCLES_PER_US),
-    );
-}
 
 /// The board's `[boot]` values (build.rs, from the node's boot folder).
 #[allow(dead_code)]
@@ -228,12 +209,13 @@ pub fn run<E: Extension>(chain: E, limits: &'static [BootExtension], link_addr: 
             if let Some(stay) = listen(&mut port, &mut clock, window, FEED_EVERY_MS, feed) {
                 update_mode(port, flash, &mut clock, Entry::Stay, Some(stay))
             }
+            // A measuring build leaves the window's time for the app to
+            // report, and goes on.
             #[cfg(feature = "listen-time")]
-            boot_time::hold(
-                &boot_time::DAGON_LISTEN_US,
+            boot_time::keep(
+                boot_time::Step::Listen,
                 clock.now_us(),
-                iwdg::feed,
-                hold_pause,
+                dagon_mcu_stm32f401re::trial::measure_cell::write,
             );
             // Kept for recovery mode, deaf while the core decides.
             port.listening(false);
@@ -255,11 +237,10 @@ pub fn run<E: Extension>(chain: E, limits: &'static [BootExtension], link_addr: 
     let decision = boot.decision();
     // At most 51 s at 84 MHz between the two reads (one 32-bit wrap).
     #[cfg(feature = "decide-time")]
-    boot_time::hold(
-        &boot_time::DAGON_DECIDE_US,
+    boot_time::keep(
+        boot_time::Step::Decide,
         u64::from(DWT::cycle_count().wrapping_sub(deciding) / CYCLES_PER_US),
-        iwdg::feed,
-        hold_pause,
+        dagon_mcu_stm32f401re::trial::measure_cell::write,
     );
     // The decision verified the app it starts under this core's key.
     let healthy = !cfg!(feature = "no-confirm") && matches!(decision, Decision::Boot { .. });

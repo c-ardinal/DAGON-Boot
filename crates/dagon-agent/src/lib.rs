@@ -44,7 +44,7 @@ pub mod snapshot;
 pub mod update_mode;
 mod wire;
 
-pub use agent::{reply_status, Agent, Reply, IDLE_TIMEOUT_MS};
+pub use agent::{reply_status, Agent, Measured, Reply, IDLE_TIMEOUT_MS};
 pub use chain::AppChain;
 pub use diagnostics::{Diagnostics, NoDiagnostics};
 pub use images::{ImageView, Transition};

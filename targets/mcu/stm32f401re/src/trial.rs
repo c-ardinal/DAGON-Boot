@@ -27,13 +27,37 @@ pub fn write(cell: [u32; 2]) {
 }
 
 fn write_word(i: usize, w: u32) {
+    store(BKP[i], w);
+}
+
+/// Stores `w` in backup register `r`.
+fn store(r: *mut u32, w: u32) {
     // SAFETY: fixed RCC, PWR and RTC backup registers: the PWR clock on
-    // and the backup domain open for writing, then the cell word; nothing
-    // else in DAGON uses BKP0R-BKP1R.
+    // and the backup domain open for writing, then the word; each backup
+    // register DAGON uses has one owner (BKP0R-BKP1R this cell,
+    // BKP2R-BKP3R [`measure_cell`]).
     unsafe {
         RCC_APB1ENR.write_volatile(RCC_APB1ENR.read_volatile() | RCC_APB1ENR_PWREN);
         PWR_CR.write_volatile(PWR_CR.read_volatile() | PWR_CR_DBP);
-        BKP[i].write_volatile(w);
+        r.write_volatile(w);
+    }
+}
+
+/// The cell a measuring stage0 or boot core leaves its value in for the
+/// app (`dagon_mcu_common::boot_measure`), in BKP2R and BKP3R: kept like
+/// the trial cell's.
+pub mod measure_cell {
+    const BKP: [*mut u32; 2] = [0x4000_2858 as *mut u32, 0x4000_285C as *mut u32];
+
+    pub fn read() -> [u32; 2] {
+        // SAFETY: fixed RTC backup registers; reading has no side effect.
+        BKP.map(|r| unsafe { r.read_volatile() })
+    }
+
+    pub fn write(cell: [u32; 2]) {
+        for (r, w) in BKP.into_iter().zip(cell) {
+            super::store(r, w);
+        }
     }
 }
 

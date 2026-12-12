@@ -47,12 +47,6 @@
 //! checks fed through the same watchdog-feeding verifier; every wait
 //! sleeps until an interrupt.
 #![no_std]
-// A measuring build stops after the step it measures: the code after it
-// is unused there.
-#![cfg_attr(
-    any(feature = "listen-time", feature = "decide-time"),
-    allow(unreachable_code, unused_variables, unused_mut)
-)]
 
 mod receive;
 
@@ -124,23 +118,11 @@ fn led_init() {
     }
 }
 
-/// Ends a measuring build: keeps `us` in `record` for a debug probe and,
-/// on a board with a boot LED, also blinks its milliseconds as digit
-/// groups (`boot_time::ms_digits`), the watchdog stopped; without one it
-/// stays with the watchdog fed.
+/// A measuring build's step took `us`: kept, and left in the retained
+/// cell for the app to report (`boot_time::keep`); the boot goes on.
 #[cfg(any(feature = "listen-time", feature = "decide-time"))]
-fn measured(record: &core::sync::atomic::AtomicU32, us: u64) -> ! {
-    if board_def::BOOT_LED_GPIO.is_none() {
-        // A millisecond between feeds, well within the trial period.
-        boot_time::hold(record, us, feed, || {
-            cortex_m::asm::delay(led::cycles_per_ms())
-        })
-    }
-    boot_time::keep(record, us);
-    with_wdt(Watchdog::stop);
-    led_init();
-    let (digits, n) = boot_time::ms_digits(us);
-    led::codes(&digits[..n])
+fn measured(step: boot_time::Step, us: u64) {
+    boot_time::keep(step, us, dagon_mcu_rp2040::arm::measure_cell::write);
 }
 
 /// Puts the clocks back the way the chip starts: clk_sys and clk_ref on the
@@ -267,7 +249,7 @@ pub fn run<E: Extension>(chain: E, limits: &'static [BootExtension], link_addr: 
         receive::serve(p.USB, flash, links, entry, stay)
     }
     #[cfg(feature = "listen-time")]
-    measured(&boot_time::DAGON_LISTEN_US, now_us() - started);
+    measured(boot_time::Step::Listen, now_us() - started);
     // The window is over: the I2C target stops answering its address, so
     // the bus is not held while the slow checks below run.
     dagon_mcu_rp2040::boot_links::pause_i2c();
@@ -285,7 +267,7 @@ pub fn run<E: Extension>(chain: E, limits: &'static [BootExtension], link_addr: 
     );
     let decision = boot.decision();
     #[cfg(feature = "decide-time")]
-    measured(&boot_time::DAGON_DECIDE_US, now_us() - deciding);
+    measured(boot_time::Step::Decide, now_us() - deciding);
     // The decision verified the app it starts under this core's key.
     let healthy = !cfg!(feature = "no-confirm") && matches!(decision, Decision::Boot { .. });
     match bl::settle_core(

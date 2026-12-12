@@ -1,9 +1,9 @@
 //! What one flash erase costs on the node, measured by an app built with
 //! feature `erase-time` (lifecycle-events 11.3: the worst-case erase time
 //! of the board's part, the watchdog margin left at the end of one erase,
-//! and the link's recovery after it). A debug probe reads the records by
-//! symbol while the app runs; a board with no probe blinks them
-//! ([`crate::readout`]).
+//! and the link's recovery after it). VERSION reports the records
+//! ([`crate::measured`]), and a debug probe reads them by symbol while the
+//! app runs.
 //!
 //! - [`DAGON_ERASE_MAX_US`]: the longest single flash erase operation (one
 //!   erase unit), on the MCU package's reference clock ([`Reference`]),
@@ -55,13 +55,6 @@ pub static DAGON_RECOVER_MAX_MS: AtomicU32 = AtomicU32::new(0);
 /// The flash chip's JEDEC ID (0x00MMTTCC), 0 where none was read.
 #[no_mangle]
 pub static DAGON_FLASH_JEDEC: AtomicU32 = AtomicU32::new(0);
-
-/// The three bytes of a JEDEC ID, maker first, as a board with no probe
-/// blinks them after [`blinked`].
-pub fn jedec_bytes(id: u32) -> [u32; 3] {
-    let [_, maker, kind, capacity] = id.to_be_bytes();
-    [maker, kind, capacity].map(u32::from)
-}
 
 /// No time recorded yet.
 const NONE: u32 = u32::MAX;
@@ -192,20 +185,6 @@ impl<L: Link> Link for Replies<L> {
     }
 }
 
-/// The records in the order a board with no probe blinks them: the
-/// longest erase (milliseconds, rounded up), the clock lost over one
-/// (milliseconds, rounded up), the longest feed gap and the longest
-/// recovery.
-pub fn blinked() -> [u32; 4] {
-    let ms = |us: u32| us.div_ceil(1_000);
-    [
-        ms(DAGON_ERASE_MAX_US.load(Ordering::Relaxed)),
-        ms(DAGON_ERASE_LOST_MAX_US.load(Ordering::Relaxed)),
-        DAGON_FEED_GAP_MAX_MS.load(Ordering::Relaxed),
-        DAGON_RECOVER_MAX_MS.load(Ordering::Relaxed),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::AtomicU64;
@@ -236,12 +215,6 @@ mod tests {
     }
 
     // One test: the records are global.
-    #[test]
-    fn a_jedec_id_blinks_maker_type_and_capacity() {
-        // W25Q128JV: Winbond, SPI type 0x40, 2^24 bytes.
-        assert_eq!(jedec_bytes(0x00EF_4018), [0xEF, 0x40, 0x18]);
-    }
-
     #[test]
     fn an_erase_its_lost_clock_the_feed_gap_and_the_recovery_are_kept() {
         // A reference about to wrap.
@@ -274,6 +247,5 @@ mod tests {
         replied(app() / 1_000 + 30);
         replied(app() / 1_000 + 9_000);
         assert_eq!(DAGON_RECOVER_MAX_MS.load(Ordering::Relaxed), 31);
-        assert_eq!(blinked(), [2_400, 1_500, 3_100, 31]);
     }
 }

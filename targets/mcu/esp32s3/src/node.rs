@@ -635,6 +635,9 @@ impl Link {
             start.chain,
         );
         agent.also_serves(rom::CMDS);
+        // A measuring build's records in VERSION (`erase-time`,
+        // `masked-time`): read over the node's own link.
+        agent.report_measures(dagon_node::measured::insert);
         #[cfg(feature = "conform")]
         if crate::CONFORM_SCRATCH.is_some() {
             agent.also_serves(dagon_conform::node::CMDS);

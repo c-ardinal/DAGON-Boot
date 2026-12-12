@@ -1,9 +1,10 @@
 //! How long a stage0 takes to check a boot core's signature, measured on
 //! the node: [`Timed`] runs a verifier and keeps the longest verify in CPU
 //! cycles and the number of verifies in [`DAGON_VERIFY_CYCLES`] and
-//! [`DAGON_VERIFY_COUNT`], where a debug probe reads them by symbol.
-//! [`tenths_of_a_second`] turns cycles into the code a stage0 built to
-//! measure shows on its diagnostic output.
+//! [`DAGON_VERIFY_COUNT`]. A stage0 built to measure leaves them in the
+//! retained cell ([`leave`], [`crate::boot_measure`]) before it starts
+//! what it chose, as a normal one does: the app reports them in VERSION,
+//! read over the node's own link.
 //!
 //! The cycle counter is the caller's; on a Cortex-M target with the
 //! `verify-time` feature, [`systick`] counts every core clock cycle.
@@ -45,13 +46,14 @@ impl<V: SigVerifier + ?Sized> SigVerifier for Timed<'_, V> {
     }
 }
 
-/// `cycles` at `hz` in tenths of a second, rounded up, at most 255: the
-/// code a stage0 built to measure shows (a 0.39 s verify blinks 4).
-pub fn tenths_of_a_second(cycles: u32, hz: u32) -> u8 {
-    // 32-bit division only: a 64-bit one costs an ARMv6-M stage0 about a
-    // kilobyte.
-    let tenths = cycles.div_ceil((hz / 10).max(1));
-    u8::try_from(tenths).unwrap_or(u8::MAX)
+/// Leaves the longest verify and the count in the retained cell through
+/// `write` (`crate::boot_measure::cell`).
+pub fn leave(write: impl FnOnce([u32; 2])) {
+    write(crate::boot_measure::cell(dagon_proto::measured::Boot {
+        kind: dagon_proto::measured::boot_kind::VERIFY,
+        value: DAGON_VERIFY_CYCLES.load(Ordering::Relaxed),
+        count: DAGON_VERIFY_COUNT.load(Ordering::Relaxed),
+    }));
 }
 
 #[cfg(test)]
@@ -94,15 +96,10 @@ mod tests {
         assert!(t.verify(b"d", &[], &[0; 64]));
         assert_eq!(DAGON_VERIFY_CYCLES.load(Ordering::Relaxed), 300);
         assert_eq!(DAGON_VERIFY_COUNT.load(Ordering::Relaxed), 3);
-    }
-
-    #[test]
-    fn cycles_become_tenths_of_a_second_rounded_up() {
-        assert_eq!(tenths_of_a_second(48_750_000, 125_000_000), 4);
-        assert_eq!(tenths_of_a_second(12_500_000, 125_000_000), 1);
-        assert_eq!(tenths_of_a_second(12_500_001, 125_000_000), 2);
-        assert_eq!(tenths_of_a_second(49_000_000, 6_500_000), 76);
-        assert_eq!(tenths_of_a_second(u32::MAX, 1_000_000), 255);
+        let mut cell = [0; 2];
+        leave(|c| cell = c);
+        let b = crate::boot_measure::of_cell(cell).unwrap();
+        assert_eq!((b.kind, b.value, b.count), (1, 300, 3));
     }
 }
 
@@ -137,6 +134,18 @@ pub mod systick {
             SYST_RVR.write_volatile(TOP);
             SYST_CVR.write_volatile(0);
             SYST_CSR.write_volatile(CSR_RUN);
+        }
+    }
+
+    /// Stops counting and clears a pending SysTick exception, so none
+    /// fires into the image stage0 starts (ARMv7-M ICSR.PENDSTCLR).
+    pub fn stop() {
+        const ICSR: *mut u32 = 0xE000_ED04 as *mut u32;
+        const PENDSTCLR: u32 = 1 << 25;
+        // SAFETY: as in `start`; ICSR's clear bit touches nothing else.
+        unsafe {
+            SYST_CSR.write_volatile(0);
+            ICSR.write_volatile(PENDSTCLR);
         }
     }
 

@@ -45,13 +45,14 @@ panic-reset = ["hal"]
 # Conformance build: answers CONF_RUN (node-side tests) in front of the agent.
 conform = ["dep:dagon-conform"]
 # An app built to measure how long DAGON's own code masks interrupts
-# (dagon-node's masked_time): the longest in DAGON_MASKED_MAX_US, for the
-# chip's built-in USB JTAG to read. This MCU's own code has no guard, so
-# the one section timed is the push into the ring of recent events.
+# (dagon-node's masked_time): the longest in DAGON_MASKED_MAX_US, which
+# VERSION reports (dagon status, its `measured:` line). This MCU's own
+# code has no guard, so the one section timed is the push into the ring
+# of recent events.
 masked-time = ["hal", "dagon-node/masked-time"]
 # An app built to measure what one flash erase costs (dagon-node's
 # erase_time): the longest erase unit, the longest RTC WDT feed gap and the
-# link's recovery, for the chip's built-in USB JTAG to read.
+# link's recovery, which VERSION reports (dagon status, its `measured:` line).
 erase-time = ["hal", "dagon-node/erase-time"]
 # The USB Serial/JTAG device drops and restores its pull-up while the host
 # does not reset the bus after a start (src/usb_reattach.rs), for the

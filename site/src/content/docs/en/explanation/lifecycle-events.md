@@ -814,10 +814,11 @@ The one authentication rule, applied by every verifier
   A stage0 built with the
   `verify-time` feature measures it on the node: it times each check in
   core clock cycles (SysTick), keeps the longest in `DAGON_VERIFY_CYCLES`
-  and their number in `DAGON_VERIFY_COUNT` for a debug probe to read,
-  shows the longest in tenths of a second, rounded up, as a blink code
-  on the diagnostic output, and starts no core; the node gets its normal
-  stage0 written back afterwards. The boot loader and the app take their
+  and their number in `DAGON_VERIFY_COUNT`, leaves both in a retained
+  cell and starts what it chose as a normal stage0 does; the app takes
+  the cell at its start and reports it in VERSION (5.4, 0x22), so the
+  host reads it over the node's own link; the node gets its normal stage0
+  written back afterwards. The boot loader and the app take their
   clocks the same way, from the MCU definition's `[[bootcore.clock]]` and
   `[[app.clock]]` setups for the board's `[clock] source`, and their HAL
   sets the chosen one up; no stage assumes a crystal the board does not
@@ -965,7 +966,11 @@ uses (`key, len, bytes`; the key is the number below times two, and the
 numbers rise through the response); a reader skips the numbers it does not
 know; a value the device cannot determine is omitted, never a sentinel.
 Every value is at most 255 bytes and the whole response fits the smallest
-link payload (10).
+link payload (10). The measurement records (0x20 to 0x22, past the numbers below 32
+that an extension's Diagnostics may answer) are the exception: only a measuring build sends them, each one only where the
+reply still has room within what the requester takes, and `dagon status`
+shows them on a `measured:` line (samples/hardware-test measure.py reads
+them there).
 
 | number | Value |
 |---|---|
@@ -985,6 +990,9 @@ link payload (10).
 | 0x10 | formats: pairs `(format id u8, number u8)`: wire, image-header, state-log, event, definitions, boot-program, boot-record, extension-manifest |
 | 0x11 | boot record summary (5.5): which boots the record holds and the decision and reason of the newest; layout by the model |
 | 0x12 | one page of the raw boot record region: `offset u16`, then `len` bytes (`len ≤ RECORD_PAGE`, 10); the host reads the region page by page and decodes it with the model's reader |
+| 0x20 | erase measurement (`dagon_proto::measured::Erase`), an app built with `erase-time` only, 6 LE u32: the longest erase (µs on the reference clock), the erases timed, the most clock lost over one (µs), the longest watchdog feed gap (ms), the longest recovery after an erase (ms), the flash chip's JEDEC ID (0 none read) |
+| 0x21 | masking measurement (`dagon_proto::measured::Masked`), an app built with `masked-time` only, 2 LE u32: the longest critical section (µs), the sections timed |
+| 0x22 | boot step measurement (`dagon_proto::measured::Boot`), only after a stage0 or bootloader built to measure one: `kind u8` (1 stage0's signature check, 2 the bootloader's listen window, 3 its decision), `value` (LE u32: CPU cycles for 1, µs for the others), `count` (LE u32, the checks timed) |
 
 The running boot loader is identified from flash, never from what the app
 was compiled against:
@@ -1438,4 +1446,6 @@ one (the STM32F401 times on its cycle counter, which checks the timer's
 continuation), the longest gap between two feeds of the hardware
 watchdog, and the longest time from the end of an erase to the next reply
 sent. On the RP2040 it also records the flash chip's JEDEC ID, which names
-the part whose datasheet gives the board's erase time.
+the part whose datasheet gives the board's erase time. The app reports
+the records in VERSION (5.4, 0x20 and 0x21), so both are read over the
+node's own link, a debug probe needed on none of the MCUs.

@@ -1429,6 +1429,64 @@ fn a_diagnostics_answers_version_fields_beyond_dagons_own() {
     assert_eq!(room, max_payload::SMALLEST - 1 - ours.len() - 2);
 }
 
+fn measures() -> dagon_proto::measured::Measures {
+    use dagon_proto::measured::{boot_kind, Boot, Erase, Measures};
+    Measures {
+        erase: Some(Erase {
+            max_us: 412_345,
+            count: 3,
+            lost_max_us: 0,
+            feed_gap_max_ms: 450,
+            recover_max_ms: 12,
+            flash_jedec: 0x00EF_4018,
+        }),
+        masked: None,
+        boot: Some(Boot {
+            kind: boot_kind::LISTEN,
+            value: 52_000,
+            count: 1,
+        }),
+    }
+}
+
+/// An app's session reports what its measuring build keeps in VERSION
+/// (0x20 to 0x22), after DAGON's own values, which stay as they were; a
+/// record past the room the requester takes is left out, never the reply.
+#[test]
+fn a_measuring_app_reports_its_records_in_version() {
+    let mem: &'static RefCell<Mem> = Box::leak(Box::new(RefCell::new(Mem::new())));
+    let mut a = Agent::new(config(), verifier(), mem, chain(Probe::default()));
+    let (st, plain) = ask(&mut a, 1, Cmd::Version, &[]);
+    assert_eq!(st, Status::Ok);
+    assert_eq!(
+        dagon_proto::measured::Measures::of_version(&plain),
+        Ok(dagon_proto::measured::Measures::NONE)
+    );
+    a.report_measures(|buf, len| measures().insert(buf, len));
+    let (st, body) = ask(&mut a, 2, Cmd::Version, &[]);
+    assert_eq!(st, Status::Ok);
+    assert_eq!(
+        dagon_proto::measured::Measures::of_version(&body),
+        Ok(measures())
+    );
+    assert_eq!(VersionResp::parse(&body), VersionResp::parse(&plain));
+
+    // A requester that takes 64 bytes: the reply stays within it.
+    let mut req = [0u8; 8];
+    let hello = HelloReq {
+        proto_ver: u32::from(dagon_proto::PROTO_VERSION),
+        max_payload: max_payload::SMALLEST as u16,
+    };
+    let n = hello.encode(&mut req).unwrap();
+    assert_eq!(ask(&mut a, 3, Cmd::Hello, &req[..n]).0, Status::Ok);
+    let (st, body) = ask(&mut a, 4, Cmd::Version, &[]);
+    assert_eq!(st, Status::Ok);
+    assert!(body.len() < max_payload::SMALLEST);
+    let got = dagon_proto::measured::Measures::of_version(&body).unwrap();
+    assert!(got.erase.is_none() || got.boot.is_none(), "{got:?}");
+    assert_eq!(VersionResp::parse(&body), VersionResp::parse(&plain));
+}
+
 /// A test Diagnostics that fills all the room it is given.
 #[derive(Default, Clone)]
 struct Greedy;

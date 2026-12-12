@@ -9,6 +9,7 @@ use dagon_format::topology::TopologyView;
 use dagon_format::{sha256, ImageHeader, Version};
 use dagon_port::timeout::{CONFIRM_RETRY_MS, ERASE_FALLBACK_MS, REQUEST_MS, VERIFY_MS};
 use dagon_port::Addressing;
+use dagon_proto::measured::Measures;
 use dagon_proto::payload::{
     self, phase, reboot_mode, target, HelloResp, Peer, PeersResp, SetPending, Show, SlotState,
     StatusResp, VersionResp, XferBegin, XferChunk,
@@ -232,6 +233,16 @@ impl<T: Transport, C: HostClock> Host<T, C> {
     /// agent predates VERSION (it answers `Unsupported`): the versions are
     /// unknown, not an error.
     pub async fn version(&mut self, to: Target) -> Result<Option<VersionResp>, T::Error> {
+        Ok(self.version_measured(to).await?.map(|(v, _)| v))
+    }
+
+    /// [`Host::version`] with the records a measuring build reports in
+    /// the same reply (`dagon_proto::measured`; none from a build that
+    /// measures nothing).
+    pub async fn version_measured(
+        &mut self,
+        to: Target,
+    ) -> Result<Option<(VersionResp, Measures)>, T::Error> {
         let body = match self.call(to, Cmd::Version, &[], REQUEST_MS).await {
             Ok(b) => b,
             Err(Error::Rejected {
@@ -240,9 +251,9 @@ impl<T: Transport, C: HostClock> Host<T, C> {
             }) => return Ok(None),
             Err(e) => return Err(e),
         };
-        VersionResp::parse(&body)
-            .map(Some)
-            .map_err(|_| Error::BadResponse)
+        let v = VersionResp::parse(&body).map_err(|_| Error::BadResponse)?;
+        let m = Measures::of_version(&body).map_err(|_| Error::BadResponse)?;
+        Ok(Some((v, m)))
     }
 
     /// HELLO of the connected node, then a RELAY HELLO over every entry of

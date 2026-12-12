@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Hardware measurements the firmware has a measuring build for: writes a
-node with that build through `dagon flash`, reads the value it keeps (a
-debug probe reads it by symbol; blinks on the board's `[boot] led` light,
-e.g. the display backlight, where it has no probe), checks it against its limit, records it, and writes the node's
-normal build back. See README.md, "Measurements".
+node with that build through `dagon flash`, reads the value it keeps
+(over the node's own link: `dagon status`, its `measured:` line, which
+the app reports in VERSION; a debug probe may read an app's records by
+symbol instead), checks it against its limit, records it, and writes the
+node's normal build back. See README.md, "Measurements".
 
     python measure.py stage0-verify --project <project> --dagon <exe> --node <id> --key <file>
-                                    [--probe <sel> | --drive <dir>] [--out <dir>]
+                                    [--probe <sel> | --drive <dir>] [--hub-port <port>] [--out <dir>]
     python measure.py listen-time   --project <project> --dagon <exe> --node <id> --key <file>
                                     [--probe <sel>] [--chip <chip>] [--drive <dir>] [--out <dir>]
     python measure.py decide-time   (the same arguments as listen-time)
@@ -105,9 +106,6 @@ LISTEN_MARGIN_MS = 10
 # The longest `[execution] masked_max_us` a definition may state
 # (dagon-topology MASKED_MAX_US_LIMIT).
 MASKED_MAX_US_LIMIT = 1000
-# Seconds after the app starts at which a node with no probe blinks the
-# longest masking (dagon-mcu-common masked_time::READOUT_AFTER_S).
-MASKED_READOUT_AFTER_S = 180
 # The margin over the worst value measured (lifecycle-events 11.3: the
 # worst value plus a margin): the firmware times only the work inside each
 # critical section, not masking, the guard's borrow and unmasking around
@@ -116,9 +114,6 @@ MASKED_READOUT_AFTER_S = 180
 MASKED_MIN_MARGIN_US = 10
 
 
-# Seconds without a new erase after which a node with no probe blinks the
-# erase records (dagon-mcu-rp2040 node::ERASE_QUIET_S).
-ERASE_QUIET_S = 30
 # How far the app's clock may fall behind the reference over one erase and
 # still count as continuous: the reference's rate is calibrated against
 # that clock over 10 ms (the F401's cycle counter), so a part in a hundred
@@ -402,40 +397,9 @@ def stage0_verdict(cycles, count, hz):
         "verify_count": count,
         "clock_hz": hz,
         "verify_s": round(cycles / hz, 4) if hz else None,
-        "blink_code": -(-cycles // max(hz // 10, 1)) if hz else None,
         "verdict": "PASS" if ok else "FAIL",
         "why": None if ok else "no signature check was timed (no boot core to check?)",
     }
-
-
-def blink_verdict(blinks, hz):
-    """The record from a counted blink code (tenths of a second, rounded up)."""
-    ok = 1 <= blinks <= 254
-    return {
-        "blink_code": blinks,
-        "verify_s_at_most": round(blinks / 10, 1),
-        "clock_hz": hz,
-        "verdict": "PASS" if ok else "FAIL",
-        "why": None if ok else "a code of 0 or 255 is no reading (255: 25.5 s or longer)",
-    }
-
-
-def groups_value(text):
-    """The number the blink groups give: one count per decimal digit, ten
-    for a 0."""
-    groups = [int(g) for g in text.split()]
-    if not groups or not all(1 <= g <= 10 for g in groups):
-        raise ValueError(f"{text!r}: give each group's count, 1 to 10 (10 for a 0)")
-    return int("".join(str(g % 10) for g in groups))
-
-
-def groups_us(text):
-    """Microseconds from the blink groups a boot core's measuring build
-    blinks on its `[boot] led` light (the display backlight on the Waveshare
-    RP2040-Touch-LCD-1.28): one count per decimal digit of the milliseconds,
-    ten for a 0. The milliseconds are rounded up, so this is at most 1 ms
-    over the value the node keeps."""
-    return groups_value(text) * 1000
 
 
 def listen_verdict(us, window_ms):
@@ -494,12 +458,13 @@ def erase_limits(project, node, d):
     return worst, unverified, d.get("watchdog", {}).get("confirmed_ms")
 
 
-def flash_part(maker, kind, capacity):
-    """The flash chip's JEDEC ID from its three blinked bytes: the ID as
-    hex and the capacity it names (2 to the capacity byte, in bytes; none
-    for 0, a chip that answered no ID)."""
-    if not all(0 <= v <= 0xFF for v in (maker, kind, capacity)):
-        raise ValueError(f"a JEDEC ID byte is out of range: {maker} {kind} {capacity}")
+def flash_part(jedec):
+    """The flash chip's JEDEC ID (`0x00MMTTCC`, as the node keeps it): the
+    ID as hex and the capacity it names (2 to the capacity byte, in bytes;
+    none for 0, a chip that answered no ID)."""
+    if not 0 <= jedec <= 0xFF_FFFF:
+        raise ValueError(f"not a JEDEC ID: {jedec:#x}")
+    maker, kind, capacity = (jedec >> 16) & 0xFF, (jedec >> 8) & 0xFF, jedec & 0xFF
     return {
         "flash_jedec": f"{maker:02X}{kind:02X}{capacity:02X}",
         "flash_capacity_bytes": 1 << capacity if 0 < capacity < 32 else None,
@@ -620,8 +585,8 @@ def budget_table(out):
 
 def boot_time(results):
     """Per node, from the `result.json` records of `stage0-verify` and
-    `decide-time` runs: the longest of each (a blink code gives its upper
-    bound) and their sum, the node's boot check time. A node without both
+    `decide-time` runs: the longest of each (a blink code of a record
+    from before the link readout gives its upper bound) and their sum, the node's boot check time. A node without both
     has no sum. The sum uses the values at full precision (stage0's cycles
     over its clock where the record has them); only the shown values are
     rounded."""
@@ -658,6 +623,67 @@ def boot_time_table(out):
     return "\n".join(rows)
 
 
+# ---- the node's own link ------------------------------------------------
+
+# `dagon status`' line of the records a measuring build reports (VERSION
+# 0x20 to 0x22), by the node's topology id: groups split by `; `, each its
+# name, a kind for `boot`, then `key=value` words.
+MEASURED = re.compile(r"^(?P<id>[\w-]+): measured: (?P<groups>.+)$")
+# How often and how far apart `dagon status` is asked for a record: the
+# node may still be starting (its boot, the USB link coming up).
+STATUS_TRIES = 6
+STATUS_EVERY_S = 5
+
+
+def parse_measured(text, node):
+    """{group: {"kind": name or None, key: int}} from node's `measured:`
+    line in `dagon status`' output; {} without one."""
+    for line in text.splitlines():
+        m = MEASURED.match(line.strip())
+        if not m or m["id"] != node:
+            continue
+        out = {}
+        for group in m["groups"].split("; "):
+            name, *words = group.split()
+            rec = {"kind": None}
+            if words and "=" not in words[0]:
+                rec["kind"] = words.pop(0)
+            for w in words:
+                k, v = w.split("=", 1)
+                rec[k] = int(v, 0)
+            out[name] = rec
+        return out
+    return {}
+
+
+def status_command(a):
+    cmd = [a.dagon, "status"]
+    if getattr(a, "hub_port", None):
+        cmd += ["--port", a.hub_port]
+    return cmd
+
+
+def run_status(cmd, project):
+    """`dagon status`' output (stdout); its errors go to the terminal."""
+    return subprocess.run(cmd, cwd=project, stdout=subprocess.PIPE, text=True).stdout
+
+
+def link_record(a, group, kind=None, status=run_status, wait=time.sleep):
+    """The node's `group` record over its own link (`dagon status`), of
+    `kind` for a boot step; asked again while the node is still starting.
+    (record, command)."""
+    cmd = status_command(a)
+    for i in range(STATUS_TRIES):
+        rec = parse_measured(status(cmd, a.project), a.node).get(group)
+        if rec and (kind is None or rec["kind"] == kind):
+            return rec, cmd
+        if i + 1 < STATUS_TRIES:
+            wait(STATUS_EVERY_S)
+    what = f"{group} {kind}" if kind else group
+    raise SystemExit(f"{a.node}: `dagon status` shows no `measured: {what}` record "
+                     "(not the measuring build, or the node did not start its app)")
+
+
 # ---- runs --------------------------------------------------------------
 
 
@@ -684,7 +710,7 @@ def run_flash(cmd, project):
 
 def read_chip(a, writer):
     """The chip probe-rs reads: `--chip`, else the probe-rs writer's; None
-    when the value is read as a blink code."""
+    when the values are read over the node's own link only."""
     if getattr(a, "chip", None):
         return a.chip
     if writer.get("kind") == "probe-rs":
@@ -695,7 +721,7 @@ def read_chip(a, writer):
 
 
 def measure(a, name, flash=run_flash, read=probe_read, wait=time.sleep, ask=input,
-            release=release_debug):
+            release=release_debug, status=run_status):
     m = MEASUREMENTS[name]
     d = node_definition(a.project, a.node)
     mcu = d["id"]
@@ -733,35 +759,28 @@ def measure(a, name, flash=run_flash, read=probe_read, wait=time.sleep, ask=inpu
         log({"elf": str(elf), "symbols": {k: hex(v) for k, v in syms.items()}})
         print(f"waiting {m['wait_s']} s for the node to finish ...")
         wait(m["wait_s"])
+        def over_link(group, kind=None):
+            rec, cmd = link_record(a, group, kind, status=status, wait=wait)
+            log({"command": cmd, group: rec})
+            return rec
+
         if name == "stage0-verify":
             source, hz = stage0_clock(part)
             result["clock_source"] = source
-            if chip:
-                (cycles,), cmd = read(chip, a.probe, syms["DAGON_VERIFY_CYCLES"])
-                (count,), _ = read(chip, a.probe, syms["DAGON_VERIFY_COUNT"])
-                log({"command": cmd, "cycles": cycles, "count": count})
-                result.update(stage0_verdict(cycles, count, hz))
-            else:
-                print("Count the fast blinks between two dark pauses on the board's diagnostic output.")
-                blinks = int(ask("blinks: ").strip())
-                result.update(blink_verdict(blinks, hz))
+            # Stage0 left its longest check for the app, which reports it.
+            rec = over_link("boot", "verify")
+            result.update(stage0_verdict(rec["value"], rec["count"], hz))
         elif name == "masked-time":
-            print("Talk to the node for a while without writing it (e.g. `dagon status --port <COMn>` "
+            print("Talk to the node for a while without writing it (e.g. `dagon status` "
                   "a few times, and let its app run).")
+            ask("then press Enter: ")
             if chip:
-                ask("then press Enter: ")
                 (us,), cmd = read(chip, a.probe, syms["DAGON_MASKED_MAX_US"])
                 (count,), _ = read(chip, a.probe, syms["DAGON_MASKED_COUNT"])
                 log({"command": cmd, "masked_max_us": us, "count": count})
             else:
-                print(f"{MASKED_READOUT_AFTER_S} s after the app starts, the board's diagnostic light "
-                      "(the display backlight on the Waveshare RP2040-Touch-LCD-1.28) blinks the "
-                      "microseconds: count the blinks of each group between two long dark pauses "
-                      "(ten blinks for a 0) and give the counts in order, e.g. 3 8.")
-                us = groups_value(ask("groups: "))
-                # The blinks show a value only once a section was timed.
-                count = 1 if us > 0 else 0
-                log({"groups_us": us})
+                rec = over_link("masked")
+                us, count = rec["max_us"], rec["count"]
             result.update(masked_verdict(us, count))
         elif name == "erase-time":
             print("Wait until the node runs confirmed (`dagon status`), then, in another terminal, "
@@ -769,38 +788,23 @@ def measure(a, name, flash=run_flash, read=probe_read, wait=time.sleep, ask=inpu
                   "once it shows the node's transfer: the erase is done by then, and a write that "
                   "finishes restarts the node and loses the records.")
             keys = ["erase_max_us", "erase_count", "lost_max_us", "feed_gap_max_ms", "recover_max_ms"]
+            ask("then press Enter: ")
             if chip:
-                ask("then press Enter: ")
                 rec = {}
                 for k, sym in zip(keys, m["symbols"]):
                     (rec[k],), cmd = read(chip, a.probe, syms[sym])
                 log({"command": cmd, **rec})
             else:
-                print(f"{ERASE_QUIET_S} s after the last erase, the board's diagnostic light (the display "
-                      "backlight on the Waveshare RP2040-Touch-LCD-1.28) blinks seven values, each after a "
-                      "dark pause (6 s before the first): the longest erase ms, the clock lost ms, the "
-                      "longest feed gap ms, the recovery ms, then the flash chip's JEDEC ID as three "
-                      "bytes (maker, type, capacity). Count the blinks of each digit group "
-                      "(ten blinks for a 0).")
-                vals = [groups_value(ask(f"{what} groups: ")) for what in
-                        ("erase", "clock lost", "feed gap", "recovery",
-                         "flash maker", "flash type", "flash capacity")]
-                rec = dict(zip(keys, [vals[0] * 1000, 1 if vals[0] else 0, vals[1] * 1000, vals[2], vals[3]]))
-                result.update(flash_part(*vals[4:]))
-                log({"groups": vals})
+                got = over_link("erase")
+                link_keys = ["max_us", "count", "lost_max_us", "feed_gap_max_ms", "recover_max_ms"]
+                rec = {k: got[g] for k, g in zip(keys, link_keys)}
+                result.update(flash_part(got["flash_jedec"]))
             unit_max, unverified, period = erase_limits(a.project, a.node, d)
             result.update(erase_verdict(rec, unit_max, unverified, period))
         else:
-            (symbol,) = m["symbols"]
-            if chip:
-                (us,), cmd = read(chip, a.probe, syms[symbol])
-                log({"command": cmd, "us": us})
-            else:
-                print("Count the blinks of each group on the board's boot light ([boot] led; the display "
-                      "backlight on the Waveshare RP2040-Touch-LCD-1.28), between two dark pauses "
-                      "(ten blinks for a 0), and give the counts in order, e.g. 5 2.")
-                us = groups_us(ask("groups: "))
-                log({"groups_us": us})
+            # The boot core left the step's time for the app, which
+            # reports it.
+            us = over_link("boot", name.removesuffix("-time"))["value"]
             if name == "listen-time":
                 window = d.get("boot_receive", {}).get("listen_window_ms", 50)
                 result.update(listen_verdict(us, window))
@@ -847,6 +851,7 @@ def main(argv=None):
         s.add_argument("--chip", help="probe-rs chip to read (default: the probe-rs writer's)")
         s.add_argument("--drive", help="UF2 drive the node is written through (a UF2 writer)")
         s.add_argument("--port", help="serial port the node is written through (an espflash writer)")
+        s.add_argument("--hub-port", help="serial port `dagon status` reads the records through (default: found)")
         s.add_argument("--out", help="record folder (default ~/dagon-measure)")
     for name in ("budgets", "boot-time"):
         g = sub.add_parser(name)

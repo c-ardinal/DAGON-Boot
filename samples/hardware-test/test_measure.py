@@ -140,24 +140,36 @@ class Readers(unittest.TestCase):
 class Verdicts(unittest.TestCase):
     def test_stage0(self):
         r = measure.stage0_verdict(48_750_000, 1, 125_000_000)
-        self.assertEqual((r["verdict"], r["verify_s"], r["blink_code"]), ("PASS", 0.39, 4))
+        self.assertEqual((r["verdict"], r["verify_s"]), ("PASS", 0.39))
         self.assertEqual(measure.stage0_verdict(0, 0, 125_000_000)["verdict"], "FAIL")
 
-    def test_blinks(self):
-        self.assertEqual(measure.blink_verdict(4, 125_000_000)["verify_s_at_most"], 0.4)
-        self.assertEqual(measure.blink_verdict(255, 6_500_000)["verdict"], "FAIL")
+    def test_flash_part(self):
+        # W25Q128JV: Winbond, SPI type 0x40, 2^24 bytes.
+        self.assertEqual(measure.flash_part(0x00EF4018),
+                         {"flash_jedec": "EF4018", "flash_capacity_bytes": 16 * 1024 * 1024})
+        self.assertIsNone(measure.flash_part(0)["flash_capacity_bytes"])
+        with self.assertRaises(ValueError):
+            measure.flash_part(0x1_000000)
 
     def test_decide(self):
         self.assertEqual(measure.decide_verdict(412_000)["decide_s"], 0.412)
         self.assertEqual(measure.decide_verdict(0)["verdict"], "FAIL")
 
-    def test_groups(self):
-        self.assertEqual(measure.groups_us("5 2"), 52_000)
-        self.assertEqual(measure.groups_us("1 2 10 5"), 1_205_000)
-        self.assertEqual(measure.groups_us("10"), 0)
-        for bad in ("", "0", "11", "5 x"):
-            with self.assertRaises(ValueError):
-                measure.groups_us(bad)
+    def test_measured_line(self):
+        # As dagon status prints it (dagon-cli device::measured_line).
+        text = ("hub: versions: stage0 1.0.0; boot core A:Confirmed 1.0.0 (running), B:Empty; app ...\n"
+                "hub: measured: boot listen value=52000 count=1\n"
+                "seg: measured: erase max_us=412345 count=3 lost_max_us=0 feed_gap_max_ms=450 "
+                "recover_max_ms=12 flash_jedec=0x00ef4018; masked max_us=12 count=3456; "
+                "boot decide value=61000 count=1\n")
+        seg = measure.parse_measured(text, "seg")
+        self.assertEqual(seg["erase"], {"kind": None, "max_us": 412_345, "count": 3, "lost_max_us": 0,
+                                        "feed_gap_max_ms": 450, "recover_max_ms": 12,
+                                        "flash_jedec": 0x00EF4018})
+        self.assertEqual(seg["masked"], {"kind": None, "max_us": 12, "count": 3_456})
+        self.assertEqual(seg["boot"], {"kind": "decide", "value": 61_000, "count": 1})
+        self.assertEqual(measure.parse_measured(text, "hub")["boot"]["kind"], "listen")
+        self.assertEqual(measure.parse_measured(text, "watch"), {})
 
     def test_erase(self):
         rec = dict(erase_max_us=399_001, erase_count=1024, lost_max_us=0, feed_gap_max_ms=420, recover_max_ms=3)
@@ -343,7 +355,8 @@ class Runs(unittest.TestCase):
         base.update(kw)
         return measure.argparse.Namespace(**base)
 
-    def run_it(self, a, flash_fails=(), words=None, name="stage0-verify", answer="4"):
+    def run_it(self, a, flash_fails=(), words=None, name="stage0-verify", answer="",
+               measured="boot verify value=48750000 count=1"):
         self.flashes = []
 
         def flash(cmd, project):
@@ -369,19 +382,30 @@ class Runs(unittest.TestCase):
             self.released.append((chip, probe))
             return [{"command": c, "rc": 0} for c in measure.release_commands(chip, probe)]
 
+        # `dagon status`, with the node's `measured:` line when it has one.
+        self.statuses = []
+
+        def status(cmd, project):
+            self.statuses.append(cmd)
+            return f"n: measured: {measured}\n" if measured else "n: versions: ...\n"
+
         return measure.measure(a, name, flash=flash, read=read, wait=lambda s: None, ask=ask,
-                               release=release)
+                               release=release, status=status)
 
     def test_probe_rs_node_measured_and_written_back(self):
         proj = self.project({"kind": "probe-rs", "chip": "STM32F401RETx"})
         original = self.cargo.read_text()
-        rc = self.run_it(self.args(proj, probe="0483:374b"), words={0x20000008: 48_750_000, 0x20000004: 1})
+        rc = self.run_it(self.args(proj, probe="0483:374b", hub_port="COM7"))
         self.assertEqual(rc, 0)
         (first, during), (second, after) = self.flashes
         self.assertIn('default = ["verify-time"]', during)
         self.assertEqual(after, original)
         self.assertEqual(first[-2:], ["--probe", "0483:374b"])
-        self.assertEqual(self.reads[0][:2], ("STM32F401RETx", "0483:374b"))
+        # Stage0 started the app, which reports the check over its link.
+        self.assertEqual(self.reads, [])
+        self.assertEqual(self.statuses, [["dagon", "status", "--port", "COM7"]])
+        r = measure.json.loads(next((self.root / "rec").glob("*/result.json")).read_text())
+        self.assertEqual((r["verify_cycles"], r["verify_s"]), (48_750_000, 0.39))
         self.assertEqual(self.cargo.read_text(), original)
         # The probe let the core go before the write back (issue #161).
         self.assertEqual(self.released, [("STM32F401RETx", "0483:374b")])
@@ -409,21 +433,29 @@ class Runs(unittest.TestCase):
         proj = self.project({"kind": "probe-rs", "chip": "STM32F401RETx"})
         self.assertEqual(self.run_it(self.args(proj), flash_fails=(1,)), 1)
 
-    def test_uf2_node_read_by_a_separate_probe(self):
+    def test_uf2_node_written_through_its_drive(self):
         proj = self.project({"kind": "uf2-drive"}, mcu="rp2040")
         a = self.args(proj, probe="2e8a:000c", chip="RP2040", drive="E:")
-        self.assertEqual(self.run_it(a, words={0x20000008: 48_750_000, 0x20000004: 1}), 0)
+        self.assertEqual(self.run_it(a), 0)
         for cmd, _ in self.flashes:
             self.assertNotIn("--probe", cmd)
             self.assertEqual(cmd[-2:], ["--drive", "E:"])
-        self.assertEqual(self.reads[0][:2], ("RP2040", "2e8a:000c"))
-
-    def test_uf2_node_without_a_probe_takes_the_blink_code(self):
-        proj = self.project({"kind": "uf2-drive"}, mcu="rp2040")
-        self.assertEqual(self.run_it(self.args(proj, drive="E:")), 0)
         self.assertEqual(self.reads, [])
+        self.assertEqual(self.statuses, [["dagon", "status"]])
 
-    def test_boot_core_without_a_probe_takes_the_led_groups(self):
+    def test_a_node_that_reports_no_record_fails_and_is_written_back(self):
+        proj = self.project({"kind": "uf2-drive"}, mcu="rp2040")
+        original = self.cargo.read_text()
+        self.assertEqual(self.run_it(self.args(proj, drive="E:"), measured=None), 1)
+        self.assertEqual(len(self.statuses), measure.STATUS_TRIES)
+        self.assertEqual(self.flashes[-1][1], original)
+        result = next((self.root / "rec").glob("*/result.json")).read_text()
+        self.assertIn("no `measured: boot verify` record", result)
+        # A record of another step is not this one's.
+        again = self.args(proj, drive="E:", out=str(self.root / "rec2"))
+        self.assertEqual(self.run_it(again, measured="boot listen value=1 count=1"), 1)
+
+    def test_boot_core_reports_its_step_over_the_link(self):
         proj = self.project({"kind": "uf2-drive"}, mcu="rp2040")
         boot = proj / "boot/n/Cargo.toml"
         boot.write_text('[package]\nname = "n"\n\n[features]\nlisten-time = ["c/listen-time"]\n')
@@ -431,7 +463,8 @@ class Runs(unittest.TestCase):
         rel.mkdir(parents=True)
         (rel / "boot").write_bytes(elf32({"DAGON_LISTEN_US": 0x20000010}))
         self.boot_flashes = []
-        flash_seen = self.run_it(self.args(proj, drive="E:"), name="listen-time", answer="5 2")
+        flash_seen = self.run_it(self.args(proj, drive="E:"), name="listen-time",
+                                 measured="boot listen value=52000 count=1")
         self.assertEqual(flash_seen, 0)
         self.assertEqual(boot.read_text(), '[package]\nname = "n"\n\n[features]\nlisten-time = ["c/listen-time"]\n')
         self.assertEqual(self.reads, [])
@@ -470,19 +503,22 @@ class Runs(unittest.TestCase):
         result = next((self.root / "rec").glob("*/result.json")).read_text()
         self.assertIn('"masked_max_us = 76"', result)
 
-    def test_masked_time_without_a_probe_takes_the_led_groups(self):
+    def test_masked_time_without_a_probe_reads_over_the_link(self):
         proj = self.project({"kind": "uf2-drive"}, mcu="rp2040")
         self.app(proj)
         self.cargo = self.app_cargo
-        self.assertEqual(self.run_it(self.args(proj, drive="E:"), name="masked-time", answer="3 8"), 0)
+        rc = self.run_it(self.args(proj, drive="E:"), name="masked-time", measured="masked max_us=38 count=9000")
+        self.assertEqual(rc, 0)
         self.assertEqual(self.reads, [])
         self.assertIn('"masked_max_us = 76"', next((self.root / "rec").glob("*/result.json")).read_text())
 
-    def test_the_readout_delay_is_the_firmware_s(self):
-        src = (REPO / "targets/mcu/node/src/readout.rs").read_text(encoding="utf-8")
-        self.assertIn(f"pub const READOUT_AFTER_S: u64 = {measure.MASKED_READOUT_AFTER_S};", src)
-        rp = (REPO / "targets/mcu/rp2040/src/node.rs").read_text(encoding="utf-8")
-        self.assertIn(f"const ERASE_QUIET_S: u64 = {measure.ERASE_QUIET_S};", rp)
+    def test_the_line_is_the_cli_s(self):
+        # The keys measure.py reads are the ones dagon status prints.
+        src = (REPO / "crates/dagon-cli/src/device.rs").read_text(encoding="utf-8")
+        for words in ('"erase max_us={} count={} lost_max_us={} feed_gap_max_ms={} recover_max_ms={} '
+                      'flash_jedec={:#010x}"', '"masked max_us={} count={}"',
+                      '"boot {kind} value={} count={}"', '"{name}: measured: {}"'):
+            self.assertIn(words, src)
 
     def erase_app(self, proj, regions):
         self.app(proj)
@@ -503,14 +539,15 @@ class Runs(unittest.TestCase):
         self.assertEqual((r["unit_max_ms"], r["feed_gap_max_ms"], r["watchdog_margin_ms"]), (4000, 2100, 5900))
         self.assertEqual((r["clock_continues"], r["recover_max_ms"], r["verdict"]), (True, 12, "PASS"))
 
-    def test_erase_time_without_a_probe_takes_its_values_and_the_board_s_part(self):
+    def test_erase_time_without_a_probe_reads_its_records_and_the_board_s_part(self):
         proj = self.project({"kind": "uf2-drive"}, mcu="rp2040")
         self.erase_app(proj, "{ unit = 0x1000, unit_max_ms = { unverified = 500 } }")
         (proj / "boot/n/board.toml").write_text("[flash]\nerase_regions = [{ unit = 0x1000, unit_max_ms = 400 }]\n")
         self.cargo = self.app_cargo
-        # W25Q128JV answers EF 40 18: 239, 64 and 24 in digit groups.
-        answers = {"flash maker": "2 3 9", "flash type": "6 4", "flash capacity": "2 4", "": "4 5"}
-        self.assertEqual(self.run_it(self.args(proj, drive="E:"), name="erase-time", answer=answers), 0)
+        # W25Q128JV answers EF 40 18.
+        line = ("erase max_us=45000 count=1 lost_max_us=45000 feed_gap_max_ms=45 recover_max_ms=5 "
+                "flash_jedec=0x00ef4018")
+        self.assertEqual(self.run_it(self.args(proj, drive="E:"), name="erase-time", measured=line), 0)
         self.assertEqual(self.reads, [])
         r = measure.json.loads(next((self.root / "rec").glob("*/result.json")).read_text())
         # 45 ms erases, 45 ms lost: the board's 400 ms part, not the MCU's 500;

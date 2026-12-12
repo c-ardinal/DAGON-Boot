@@ -1,8 +1,9 @@
 //! How long DAGON's own code masks interrupts, measured on the node: an
 //! app built with feature `masked-time` times each critical section of the
 //! guard's state ([`crate::guard`]) and keeps the longest in [`DAGON_MASKED_MAX_US`],
-//! with the number timed in [`DAGON_MASKED_COUNT`], for a debug probe to read by
-//! symbol while the app runs. The timing covers the work inside each
+//! with the number timed in [`DAGON_MASKED_COUNT`]: VERSION reports them
+//! ([`crate::measured`]), and a debug probe reads them by symbol while the
+//! app runs. The timing covers the work inside each
 //! section, not masking, the guard's borrow and unmasking around it, and
 //! the clock counts whole microseconds: the definition's `[execution]
 //! masked_max_us` is the worst value plus a margin (samples/hardware-test
@@ -21,10 +22,6 @@
 //! refuses the ones that would; `dagon-agent` bounds the size of the
 //! value copied).
 //!
-//! A board with no debug probe reads it off its `[boot] led` light
-//! instead: [`READOUT_AFTER_S`] after the start, the MCU package blinks
-//! the longest as decimal digit groups ([`digits`], [`crate::readout`]).
-//!
 //! The MCU package gives the guard its clock
 //! ([`Guard::time_masking`](crate::guard::Guard::time_masking)) when the
 //! node starts; sections before that are not timed.
@@ -37,8 +34,6 @@ pub static DAGON_MASKED_MAX_US: AtomicU32 = AtomicU32::new(0);
 /// How many critical sections were timed.
 #[no_mangle]
 pub static DAGON_MASKED_COUNT: AtomicU32 = AtomicU32::new(0);
-
-pub use crate::readout::{digits, READOUT_AFTER_S};
 
 /// How the ring of recent events times its critical section into the
 /// same records as the guard's: `now_us` gives microseconds since boot.
@@ -92,14 +87,6 @@ mod tests {
         }
         assert_eq!(DAGON_MASKED_COUNT.load(Ordering::Relaxed), 3);
         assert_eq!(DAGON_MASKED_MAX_US.load(Ordering::Relaxed), 31);
-        let groups = |n| {
-            let (d, len) = digits(n);
-            d[..len].to_vec()
-        };
-        assert_eq!(groups(38), [3, 8]);
-        assert_eq!(groups(0), [10]);
-        assert_eq!(groups(1_205), [1, 2, 10, 5]);
-        assert_eq!(groups(u32::MAX), [4, 2, 9, 4, 9, 6, 7, 2, 9, 5]);
         note(u64::MAX);
         assert_eq!(DAGON_MASKED_MAX_US.load(Ordering::Relaxed), u32::MAX);
     }

@@ -7,6 +7,7 @@
 pub mod ceiling;
 pub mod field;
 pub mod handler;
+pub mod measured;
 pub mod payload;
 pub mod plant;
 pub mod table;

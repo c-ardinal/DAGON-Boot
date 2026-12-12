@@ -28,11 +28,10 @@ diag = ["dagon-mcu-rp2040/diag-panic"]
 no-confirm = []
 # Linked for boot core slot B (a release carries a core for each slot).
 slot-b = ["dagon-mcu-rp2040/slot-b"]
-# Measuring builds, for a probe to read (dagon-mcu-common's boot_time):
-# once the listen window has ended without a STAY, keeps the microseconds
-# since the boot core's start in DAGON_LISTEN_US; once the boot decision is
-# taken, the microseconds it took in DAGON_DECIDE_US. Either stays there
-# (watchdog fed) instead of booting.
+# Measuring builds (dagon-mcu-common's boot_time): once the listen window
+# has ended without a STAY, the microseconds since the boot core's start;
+# once the boot decision is taken, the microseconds it took. Either is left
+# in the retained cell and the boot goes on: the app reports it in VERSION.
 listen-time = ["dagon-mcu-common/boot-time"]
 decide-time = ["dagon-mcu-common/boot-time"]
 

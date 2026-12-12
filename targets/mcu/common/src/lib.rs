@@ -26,6 +26,7 @@
 #[doc(hidden)]
 pub use dagon_format as __format;
 
+pub mod boot_measure;
 #[cfg(any(test, feature = "boot-time"))]
 pub mod boot_time;
 pub mod frames;

@@ -13,7 +13,7 @@
 //! - [`erase_time`] (feature `erase-time`): what one flash erase costs
 //!   (its time, the watchdog margin, the link's recovery), for an app
 //!   built to measure it;
-//! - [`readout`]: how a measuring build blinks its values.
+//! - [`measured`]: what the measuring builds keep, as VERSION reports it.
 #![no_std]
 
 #[cfg(any(test, feature = "erase-time"))]
@@ -24,5 +24,5 @@ pub mod hooks;
 pub mod log_store;
 #[cfg(any(test, feature = "masked-time"))]
 pub mod masked_time;
-pub mod readout;
+pub mod measured;
 pub mod serve;

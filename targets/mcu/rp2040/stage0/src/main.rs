@@ -24,13 +24,11 @@
 //! install UF2).
 //!
 //! With the `verify-time` feature it is built to measure: it times each
-//! signature check, shows the longest in tenths of a second on the
-//! diagnostic output (`dagon_mcu_common::verify_time`, which a debug probe
-//! reads in cycles) and starts no core.
+//! signature check (`dagon_mcu_common::verify_time`) and leaves the
+//! longest in the retained cell before it starts what it chose, as a
+//! normal stage0 does: the app reports it in VERSION.
 #![no_std]
 #![no_main]
-// The build to measure starts no core: the code that does is unused there.
-#![cfg_attr(feature = "verify-time", allow(dead_code, unused_imports))]
 
 mod clock;
 
@@ -80,17 +78,25 @@ fn main() -> ! {
     let mut flash = xip_flash();
     let mut out = diag::BoardDiag::default();
     #[cfg(feature = "verify-time")]
-    measure(&mut flash, &mut out);
-    #[cfg(not(feature = "verify-time"))]
+    dagon_mcu_common::verify_time::systick::start();
     start_core(&mut flash, &mut out);
 }
 
 /// Starts the core (or the app) stage0's choice gives, on the clocks as
 /// the chip starts them; with neither, waits for recovery.
-#[cfg(not(feature = "verify-time"))]
 fn start_core(flash: &mut dagon_mcu_rp2040::mapped::Mapped, out: &mut diag::BoardDiag) -> ! {
-    match bl::start(flash, trial::read(), &VERIFIER, out) {
+    #[cfg(feature = "verify-time")]
+    let timed = dagon_mcu_common::verify_time::Timed {
+        verifier: &VERIFIER,
+        cycles: dagon_mcu_common::verify_time::systick::cycles,
+    };
+    #[cfg(feature = "verify-time")]
+    let verifier = &timed;
+    #[cfg(not(feature = "verify-time"))]
+    let verifier = &VERIFIER;
+    match bl::start(flash, trial::read(), verifier, out) {
         Ok(Boot::Core(start)) => {
+            measured();
             clock::hand_back();
             trial::write(start.cell);
             if start.trial {
@@ -101,32 +107,30 @@ fn start_core(flash: &mut dagon_mcu_rp2040::mapped::Mapped, out: &mut diag::Boar
         // The confirmed app, as the boot core starts it: on the confirmed
         // period; the trial cell stays as it is.
         Ok(Boot::App { body, .. }) => {
+            measured();
             clock::hand_back();
             trial::arm_watchdog(dagon_mcu_rp2040::CONFIRMED_WDT_MS);
             jump(body)
         }
         // Reported: wait for recovery.
-        Err(_) => loop {
-            cortex_m::asm::wfi();
-        },
+        Err(_) => {
+            measured();
+            loop {
+                cortex_m::asm::wfi();
+            }
+        }
     }
 }
 
-/// Runs stage0's choice with every signature check timed, shows the
-/// longest and stays.
+/// A build to measure leaves its longest check and their count for the
+/// app (`verify_time::leave`), its cycle counter stopped first so nothing
+/// fires into the image it starts.
 #[cfg(feature = "verify-time")]
-fn measure(flash: &mut dagon_mcu_rp2040::mapped::Mapped, out: &mut diag::BoardDiag) -> ! {
-    use dagon_core::bootcore::{Diag, NoDiag};
-    use dagon_mcu_common::verify_time::{self, systick, Timed};
-    systick::start();
-    let timed = Timed {
-        verifier: &VERIFIER,
-        cycles: systick::cycles,
-    };
-    let _ = bl::choose(flash, trial::read(), &timed, &mut NoDiag);
-    let longest = verify_time::DAGON_VERIFY_CYCLES.load(core::sync::atomic::Ordering::Relaxed);
-    out.report(verify_time::tenths_of_a_second(longest, clock::OUT_HZ));
-    loop {
-        cortex_m::asm::wfi();
-    }
+fn measured() {
+    use dagon_mcu_common::verify_time::{leave, systick};
+    systick::stop();
+    leave(dagon_mcu_rp2040::arm::measure_cell::write);
 }
+
+#[cfg(not(feature = "verify-time"))]
+fn measured() {}

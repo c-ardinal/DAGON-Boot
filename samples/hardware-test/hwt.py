@@ -1233,13 +1233,21 @@ def copy_sample(src, dst):
 
 
 def absolute_paths(manifest, base):
-    """`manifest` with each relative `path = "..."` resolved from `base`."""
+    """`manifest` with each relative dependency `path = "..."` resolved
+    from `base`; the package's own source paths ([lib], [[bin]]) stay
+    relative, so the copied sources are the ones built."""
     def fix(m):
         rel = m.group(2)
         if Path(rel).is_absolute() or re.match(r"[A-Za-z]:[\\/]", rel):
             return m.group(0)
         return f'{m.group(1)}"{(base / rel).resolve().as_posix()}"'
-    return re.sub(r'(\bpath\s*=\s*)"([^"]*)"', fix, manifest)
+    out, deps = [], False
+    for line in manifest.splitlines(keepends=True):
+        head = re.match(r"\s*\[\[?([^\]]+)\]", line)
+        if head:
+            deps = "dependencies" in head.group(1)
+        out.append(re.sub(r'(\bpath\s*=\s*)"([^"]*)"', fix, line) if deps else line)
+    return "".join(out)
 
 
 def add_fail_switch(hub, feat):
@@ -1490,13 +1498,21 @@ def selftest_sync():
     assert s == {"seg": "x", "hub": "rp2040-round-lcd/app"}, s
     assert sync_samples({"sync": {"seg": "f401-app"}}, None) == {"seg": "f401-app"}
     base = Path("/r/samples/rp2040-round-lcd/app")
-    text = ('a = { path = "../../../targets/x", features = ["f"] }\n'
+    text = ('[dependencies]\n'
+            'a = { path = "../../../targets/x", features = ["f"] }\n'
             'b = { path = "../screen" }\nc = { path = "/abs" }\nd = "1"\n')
     out = absolute_paths(text, base)
     root = Path("/").resolve().as_posix().rstrip("/")
     assert f'a = {{ path = "{root}/r/targets/x", features = ["f"] }}' in out, out
     assert f'b = {{ path = "{root}/r/samples/rp2040-round-lcd/screen" }}' in out, out
     assert 'c = { path = "/abs" }' in out and 'd = "1"' in out, out
+    own = ('[lib]\npath = "src/lib.rs"\n[[bin]]\nname = "a"\npath = "src/main.rs"\n'
+           '[target.\'cfg(x)\'.dependencies]\ne = { path = "../e" }\n'
+           '[dependencies.f]\npath = "../f"\n')
+    out = absolute_paths(own, base)
+    assert 'path = "src/lib.rs"' in out and 'path = "src/main.rs"' in out, out
+    assert f'e = {{ path = "{root}/r/samples/rp2040-round-lcd/e" }}' in out, out
+    assert f'path = "{root}/r/samples/rp2040-round-lcd/f"' in out, out
     repo = HERE.parent.parent
     fail = tomllib.loads((HERE / "hwt.toml").read_text(encoding="utf-8"))["setup"]["fail_feature"]
     for sample in ["f401-app", "esp32s3-app", "rp2040-round-lcd/app"]:

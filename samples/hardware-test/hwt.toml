@@ -18,7 +18,9 @@ settle_timeout_s = 360
 poll_s = 5
 # dagon status attempts while the coordinator is away (re-enumerating after reset).
 status_tries = 6
-# `sync`: the sample each node's package is refreshed from.
+# `sync`: the sample each node's package is refreshed from (a folder under
+# samples/). `sync --sample hub=rp2040-round-lcd/app` adds the coordinator,
+# drawing its round LCD, for a run that checks the screens too.
 sync = { seg = "f401-app", watch = "esp32s3-app" }
 # Nodes a run may erase whole through their debug probe (probe-rs chip name),
 # with `run --erase-probe <VID:PID[:serial]>` only: the F401's ST-LINK.

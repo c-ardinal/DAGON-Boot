@@ -18,6 +18,9 @@ lint = { target = "thumbv6m-none-eabi", features = [""] }
 [features]
 # Link for APP-B instead of APP-A (same source, two link addresses).
 slot-b = ["dagon-board-waveshare-rp2040-touch-lcd-1-28/slot-b"]
+# The self-check always fails, so CONFIRM is refused and the version on
+# trial rolls back (samples/hardware-test builds it for its rollback steps).
+no-confirm = []
 
 [dependencies]
 # diag-panic: a panic blinks the backlight with the last step code.

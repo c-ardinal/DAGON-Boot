@@ -744,6 +744,45 @@ fn an_overridden_builtin_board_keeps_its_board_package() {
     assert!(read(&base, "nodes/seg/Cargo.toml").contains("dagon-board-nucleo-f401re = { path = "));
 }
 
+/// A node crate starts from the Cargo.lock of the package its template
+/// comes from (the versions that package is built with), never replaces
+/// the crate's own, and starts again from it once a changed DAGON source
+/// removed the old one.
+#[test]
+fn a_node_crate_starts_from_its_packages_lock() {
+    let d = tmp("seed-lock");
+    let src = clone(&d);
+    let base = project(&d);
+    let board = d.join("dagon/packages/dagon-board-nucleo-f401re");
+    let seed = "# the board package's lock\nversion = 4\n";
+    std::fs::write(board.join("Cargo.lock"), seed).unwrap();
+    let reg = dagon_topology::defs::Registry::builtin();
+    let only = ["seg".to_string()];
+    let r = gen(reg, &base, &sample(), &src, &only, false).unwrap();
+    assert_eq!(read(&base, "nodes/seg/Cargo.lock"), seed);
+    assert!(r
+        .written
+        .iter()
+        .any(|w| w.path == "nodes/seg/Cargo.lock" && w.action == "created"));
+    // A package without a lock seeds nothing (the watch's here).
+    gen(reg, &base, &sample(), &src, &["watch".into()], false).unwrap();
+    assert!(!base.join("nodes/watch/Cargo.lock").exists());
+    // The crate's own lock stays, unreported.
+    std::fs::write(base.join("nodes/seg/Cargo.lock"), "# mine\n").unwrap();
+    let r = gen(reg, &base, &sample(), &src, &only, false).unwrap();
+    assert_eq!(read(&base, "nodes/seg/Cargo.lock"), "# mine\n");
+    assert!(!r.written.iter().any(|w| w.path.ends_with("Cargo.lock")));
+    // Another DAGON source: the old lock goes, the package's comes back.
+    let manifest = base.join("nodes/seg/Cargo.toml");
+    let text = read(&base, "nodes/seg/Cargo.toml");
+    let path = format!("{:?}", board.to_string_lossy());
+    let moved = text.replace(&path, "\"../elsewhere\"");
+    assert_ne!(moved, text);
+    std::fs::write(&manifest, moved).unwrap();
+    gen(reg, &base, &sample(), &src, &only, false).unwrap();
+    assert_eq!(read(&base, "nodes/seg/Cargo.lock"), seed);
+}
+
 #[test]
 fn regen_adds_a_dagon_package_the_template_newly_needs() {
     let d = tmp("regen-new");
@@ -1012,12 +1051,73 @@ fn build_project(topology: &str, node: &str, name: &str, config_extra: &str) -> 
         let _ = std::fs::remove_dir_all(&d);
         return Err(log.join("\n"));
     };
-    // Both slots where the board has slot B (all but the ESP32-S3, whose
-    // second slot is the vendor's).
-    assert_eq!(built[0].slots.len(), if node == "watch" { 1 } else { 2 });
+    // Both slots where the definition (the project's overrides applied)
+    // gives the app slot B: not the ESP32-S3, whose second slot is the
+    // vendor's, nor a project that leaves it out ([`ONE_APP_SLOT`]).
+    let two = crate::nodebuild::app_slot_b(&cfg, node).unwrap().unwrap();
+    assert_eq!(built[0].slots.len(), if two { 2 } else { 1 }, "{log:?}");
     assert!(dir.join("nodes").join(node).join("Cargo.lock").is_file());
     let _ = std::fs::remove_dir_all(&d);
     Ok(())
+}
+
+/// What a project adds to its dagon.toml to leave app slot B out on the
+/// STM32F401RE and the RP2040 (samples/hardware-test, One app slot).
+const ONE_APP_SLOT: &str = "
+[[mcu_override.rp2040.slot]]
+image = \"app\"
+binding = \"b\"
+dagon-remove = true
+[[mcu_override.rp2040.slot_layout]]
+target = \"app\"
+slot = \"b\"
+dagon-remove = true
+[[mcu_override.stm32f401re.slot]]
+image = \"app\"
+binding = \"b\"
+dagon-remove = true
+[[mcu_override.stm32f401re.slot_layout]]
+target = \"app\"
+slot = \"b\"
+dagon-remove = true
+";
+
+/// A project that leaves app slot B out keeps the `slot_b_feature` its
+/// `[build.<id>]` tables were written with: the definition, not the
+/// table, says whether a slot B is built.
+#[test]
+fn the_definition_decides_whether_an_app_slot_b_is_built() {
+    let d = tmp("one-slot");
+    let dir = d.join("p");
+    new_project(&dir, "proj", SAMPLE, &d.join("keys"), &dev()).unwrap();
+    let config = dir.join(crate::config::CONFIG_FILE);
+    // The tables as `dagon gen` writes them, before the project's override.
+    add_build_tables(Registry::builtin(), &config, &sample()).unwrap();
+    let load = || Config::load(Some(&config.to_string_lossy())).unwrap();
+    let cfg = load();
+    assert_eq!(cfg.build["seg"].slot_b_feature.as_deref(), Some("slot-b"));
+    let slot_b = |cfg: &Config, id: &str| crate::nodebuild::app_slot_b(cfg, id).unwrap();
+    assert_eq!(slot_b(&cfg, "seg"), Some(true));
+    assert_eq!(slot_b(&cfg, "hub"), Some(true));
+    assert_eq!(slot_b(&cfg, "watch"), Some(false));
+    assert_eq!(slot_b(&cfg, "nobody"), None);
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}\n{ONE_APP_SLOT}")).unwrap();
+    let cfg = load();
+    assert_eq!(cfg.build["seg"].slot_b_feature.as_deref(), Some("slot-b"));
+    assert_eq!(slot_b(&cfg, "seg"), Some(false));
+    assert_eq!(slot_b(&cfg, "hub"), Some(false));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The F401 node of a project that leaves app slot B out: slot A alone is
+/// built, its `slot_b_feature` noted as unused (real firmware builds).
+#[test]
+#[ignore = "builds firmware for the STM32F401"]
+fn new_gen_build_f401_node_with_one_app_slot() {
+    if let Err(log) = build_project(SAMPLE, "seg", "e2e-one-slot", ONE_APP_SLOT) {
+        panic!("{log}");
+    }
 }
 
 #[test]

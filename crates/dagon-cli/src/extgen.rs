@@ -641,6 +641,17 @@ pub fn write_nodes(
                     for (rel, text) in files {
                         write(base, &rel, &text, true, &mut written)?;
                     }
+                    if boot {
+                        let root = crate::dagonsrc::root(p.src, base)?;
+                        if let Some(package) = crate::templates::boot_package(&root, &n.mcu) {
+                            crate::templates::seed_lock(
+                                base,
+                                &format!("{BOOT_CRATES}/{}", n.id),
+                                &package,
+                                &mut written,
+                            )?;
+                        }
+                    }
                     if boot && p.check_boot_graph {
                         match boot_graph_stamp(p, &n.id, &n.mcu) {
                             Ok((rel, text, relocked)) => {
@@ -1065,6 +1076,39 @@ mod tests {
         );
         let f = BootFolder::read(&base.join("boot/hub")).unwrap();
         f.verify_stamp().unwrap();
+        // The crate started from its boot core package's lock: every
+        // registry package both name is at the package's version.
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("created    boot/hub/Cargo.lock")),
+            "{lines:?}"
+        );
+        let registry = |text: &str| -> Vec<(String, String)> {
+            let doc: toml::Value = toml::from_str(text).unwrap();
+            doc["package"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|p| p.get("source").is_some())
+                .map(|p| {
+                    let s = |k: &str| p[k].as_str().unwrap().to_string();
+                    (s("name"), s("version"))
+                })
+                .collect()
+        };
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let package = crate::templates::boot_package(&root, "rp2040").unwrap();
+        let pinned = registry(&std::fs::read_to_string(package.join("Cargo.lock")).unwrap());
+        let built = registry(&std::fs::read_to_string(base.join("boot/hub/Cargo.lock")).unwrap());
+        assert!(!built.is_empty());
+        for (name, version) in &built {
+            let same: Vec<_> = pinned.iter().filter(|(n, _)| n == name).collect();
+            assert!(
+                same.is_empty() || same.iter().any(|(_, v)| v == version),
+                "{name} {version} moved from {same:?}"
+            );
+        }
         // A dependency the DAGON tree added since the lock was written (a
         // path package's entry missing): gen adds it and stamps again,
         // where `--locked` alone stopped.

@@ -6,6 +6,7 @@ Stops at the first unexpected state, then brings every node back to the
 last known-good release. See README.md.
 
     python hwt.py sync --project <project> --repo <DAGON-Boot clone> --dagon <exe>
+                       [--sample <node>=<sample>]
     python hwt.py run  --project <project> --dagon <exe> --key <secret key file> --port <COMn>
                        [--out <dir>] [--only <id>...] [--from <id>] [--erase-probe <sel>]
     python hwt.py selftest
@@ -1175,29 +1176,75 @@ HUB_CHECK_OLD = "pub fn self_check() -> bool {\n    true\n}"
 
 
 def sync(a, setup):
-    """Copies each sample of [setup.sync] into its node's package (paths to
-    the repo), gives the coordinator's generated app the self-check switch
-    and runs dagon gen for it."""
+    """Copies each sample of [setup.sync] (and of --sample) into its node's
+    package (paths to the repo), gives the coordinator's generated app the
+    self-check switch, unless a sample feeds the coordinator too (its own
+    switch is then required), and runs dagon gen for it."""
     project, repo = Path(a.project).resolve(), Path(a.repo).resolve()
     cfg = tomllib.loads((project / "dagon.toml").read_text(encoding="utf-8"))
     feat = setup["fail_feature"]
-    for node, sample in setup["sync"].items():
+    samples = sync_samples(setup, a.sample)
+    for node, sample in samples.items():
         src, dst = repo / "samples" / sample, project / cfg["build"][node]["package"]
-        shutil.rmtree(dst / "src", ignore_errors=True)
-        for p in src.rglob("*"):
-            rel = p.relative_to(src)
-            if p.is_dir() or rel.parts[0] == "target" or p.name == "README.md":
-                continue
-            out = dst / rel
-            out.parent.mkdir(parents=True, exist_ok=True)
-            if p.name == "Cargo.toml":
-                text = p.read_text(encoding="utf-8")
-                out.write_text(text.replace('path = "../../', f'path = "{repo.as_posix()}/'),
-                               encoding="utf-8", newline="\n")
-            else:
-                shutil.copy2(p, out)
+        copy_sample(src, dst)
         set_bin(project / "dagon.toml", node, src / "Cargo.toml")
-    hub = project / cfg["build"][setup["coordinator"]]["package"]
+    coordinator = setup["coordinator"]
+    hub = project / cfg["build"][coordinator]["package"]
+    if coordinator in samples:
+        m = tomllib.loads((hub / "Cargo.toml").read_text(encoding="utf-8"))
+        if feat not in m.get("features", {}):
+            sys.exit(f"samples/{samples[coordinator]}: no {feat} feature; the coordinator's "
+                     "sample needs the self-check switch")
+    else:
+        add_fail_switch(hub, feat)
+    rc = subprocess.call([str(Path(a.dagon).resolve()), "gen", coordinator], cwd=project)
+    print("synced; dagon gen rc =", rc)
+    return rc
+
+
+def sync_samples(setup, given):
+    """[setup.sync] with each `--sample NODE=SAMPLE` added or put in place
+    (SAMPLE is a folder under samples/, e.g. rp2040-round-lcd/app)."""
+    out = dict(setup["sync"])
+    for g in given or []:
+        node, sep, sample = g.partition("=")
+        if not sep or not node or not sample:
+            sys.exit(f"--sample {g}: give NODE=SAMPLE")
+        out[node] = sample
+    return out
+
+
+def copy_sample(src, dst):
+    """The sample at `src` into the node package `dst`: its src/ replaced,
+    its files copied over (target/ and README.md left out), each relative
+    `path` of its Cargo.toml made absolute, as seen from `src`."""
+    shutil.rmtree(dst / "src", ignore_errors=True)
+    for p in src.rglob("*"):
+        rel = p.relative_to(src)
+        if p.is_dir() or rel.parts[0] == "target" or p.name == "README.md":
+            continue
+        out = dst / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if rel == Path("Cargo.toml"):
+            text = absolute_paths(p.read_text(encoding="utf-8"), src)
+            out.write_text(text, encoding="utf-8", newline="\n")
+        else:
+            shutil.copy2(p, out)
+
+
+def absolute_paths(manifest, base):
+    """`manifest` with each relative `path = "..."` resolved from `base`."""
+    def fix(m):
+        rel = m.group(2)
+        if Path(rel).is_absolute() or re.match(r"[A-Za-z]:[\\/]", rel):
+            return m.group(0)
+        return f'{m.group(1)}"{(base / rel).resolve().as_posix()}"'
+    return re.sub(r'(\bpath\s*=\s*)"([^"]*)"', fix, manifest)
+
+
+def add_fail_switch(hub, feat):
+    """The coordinator's generated app: self_check() fails when built with
+    `feat`, which its Cargo.toml then declares."""
     new = f'pub fn self_check() -> bool {{\n    !cfg!(feature = "{feat}")\n}}'
     app = hub / "src" / "app.rs"
     text = app.read_text(encoding="utf-8").replace("\r\n", "\n")
@@ -1211,9 +1258,6 @@ def sync(a, setup):
         line = f"\n# Test build whose self-check fails (samples/hardware-test).\n{feat} = []\n"
         cargo.write_text(text.replace("\n[features]\n", "\n[features]" + line, 1),
                          encoding="utf-8", newline="\n")
-    rc = subprocess.call([str(Path(a.dagon).resolve()), "gen", setup["coordinator"]], cwd=project)
-    print("synced; dagon gen rc =", rc)
-    return rc
 
 
 def set_bin(config, node, manifest):
@@ -1285,6 +1329,7 @@ def selftest():
     selftest_restore()
     selftest_operator()
     selftest_set_bin()
+    selftest_sync()
     selftest_core()
     with throwaway_dir() as d:
         (d / "k").mkdir()
@@ -1435,6 +1480,48 @@ def selftest_set_bin():
             assert cfg["build"]["watch"].get("bin") == want, (table, cfg)
             assert cfg["build"]["watch"]["package"] == "nodes/watch"
             assert cfg["build"]["seg"] == {"package": "nodes/seg", "bin": "keep"}
+
+
+def selftest_sync():
+    """The samples a sync copies, their manifest paths made absolute (the
+    repo's samples among them, every relative path resolving), and the
+    coordinator's sample, which must bring its own self-check switch."""
+    s = sync_samples({"sync": {"seg": "f401-app"}}, ["hub=rp2040-round-lcd/app", "seg=x"])
+    assert s == {"seg": "x", "hub": "rp2040-round-lcd/app"}, s
+    assert sync_samples({"sync": {"seg": "f401-app"}}, None) == {"seg": "f401-app"}
+    base = Path("/r/samples/rp2040-round-lcd/app")
+    text = ('a = { path = "../../../targets/x", features = ["f"] }\n'
+            'b = { path = "../screen" }\nc = { path = "/abs" }\nd = "1"\n')
+    out = absolute_paths(text, base)
+    root = Path("/").resolve().as_posix().rstrip("/")
+    assert f'a = {{ path = "{root}/r/targets/x", features = ["f"] }}' in out, out
+    assert f'b = {{ path = "{root}/r/samples/rp2040-round-lcd/screen" }}' in out, out
+    assert 'c = { path = "/abs" }' in out and 'd = "1"' in out, out
+    repo = HERE.parent.parent
+    fail = tomllib.loads((HERE / "hwt.toml").read_text(encoding="utf-8"))["setup"]["fail_feature"]
+    for sample in ["f401-app", "esp32s3-app", "rp2040-round-lcd/app"]:
+        src = repo / "samples" / sample
+        if not src.is_dir():
+            continue  # the sample alone, without the repo
+        m = tomllib.loads(absolute_paths((src / "Cargo.toml").read_text(encoding="utf-8"), src))
+        assert fail in m["features"], sample
+        for table in ("dependencies", "build-dependencies"):
+            for name, dep in m.get(table, {}).items():
+                if isinstance(dep, dict) and "path" in dep:
+                    assert Path(dep["path"], "Cargo.toml").is_file(), (sample, name, dep)
+    with throwaway_dir() as d:
+        src, dst = d / "s" / "app", d / "n"
+        (src / "src").mkdir(parents=True)
+        (src / "target" / "x").mkdir(parents=True)
+        (src / "Cargo.toml").write_text('[dependencies]\nk = { path = "../k" }\n')
+        (src / "src" / "main.rs").write_text("fn main() {}\n")
+        (src / "README.md").write_text("r")
+        (dst / "src").mkdir(parents=True)
+        (dst / "src" / "old.rs").write_text("")
+        copy_sample(src, dst)
+        assert sorted(p.relative_to(dst).as_posix() for p in dst.rglob("*") if p.is_file()) == \
+            ["Cargo.toml", "src/main.rs"]
+        assert f'path = "{(d / "s" / "k").resolve().as_posix()}"' in (dst / "Cargo.toml").read_text()
 
 
 def selftest_rom():
@@ -2105,6 +2192,9 @@ def main():
     s.add_argument("--project", required=True)
     s.add_argument("--repo", required=True)
     s.add_argument("--dagon", required=True)
+    s.add_argument("--sample", action="append", metavar="NODE=SAMPLE",
+                   help="feed NODE from samples/SAMPLE as well, or instead of [setup.sync] "
+                   "(e.g. hub=rp2040-round-lcd/app: the coordinator draws its LCD)")
     r = sub.add_parser("run")
     r.add_argument("--project", required=True)
     r.add_argument("--dagon", required=True)

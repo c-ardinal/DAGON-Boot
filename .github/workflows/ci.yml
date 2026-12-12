@@ -420,7 +420,8 @@ jobs:
   # where the host writes the app, and the app it asks stage0 for
   # (crates/dagon-cli/src/esp_image_qemu_bootcore.rs). Stage0's measuring
   # build (feature `measure`, the hardware run of
-  # samples/hardware-test/esp_stage0.py) boots the good node as well.
+  # samples/hardware-test/esp_stage0.py) boots the good node as well. Last,
+  # a node crate made by `dagon gen` from the M5StopWatch template is built.
   stage0-qemu:
     runs-on: ubuntu-24.04
     steps:
@@ -482,6 +483,11 @@ jobs:
           cargo test -p dagon-cli --locked --bin dagon esp32s3_stage0_in_qemu -- --ignored --nocapture
           cargo test -p dagon-cli --locked --bin dagon esp32s3_stage0_measuring_build_in_qemu -- --ignored --nocapture
           cargo test -p dagon-cli --locked --bin dagon esp32s3_bootcore_in_qemu -- --ignored --nocapture
+      - name: Build the M5StopWatch template right after gen
+        # As for the boards in the boot-crates job: the node crate builds
+        # from the board package's Cargo.lock, with the Xtensa toolchain
+        # the template pins.
+        run: cargo test -p dagon-cli --locked --bin dagon new_gen_build_esp32s3_node -- --ignored
 
   # `dagon new` and `dagon gen`, then each self-boot node's generated boot
   # crate built for both boot core slots and signed for each, as a release
@@ -490,7 +496,9 @@ jobs:
   # the build (crates/dagon-cli/src/serve/api.rs); a project's override of
   # an MCU's slots and watchdog periods reaching every image of an RP2040
   # and an STM32F401RE node, and of a slot and a board's pins reaching an
-  # RP2040 node's app, whose hand-edited definitions are refused; and a node with no board named, generated from
+  # RP2040 node's app, whose hand-edited definitions are refused; each board
+  # package's template built right after gen (an F401 node with one app slot
+  # among them); and a node with no board named, generated from
   # its MCU package's template, built.
   boot-crates:
     runs-on: ubuntu-24.04
@@ -517,6 +525,13 @@ jobs:
           cargo test -p dagon-cli --bin dagon --locked -- --ignored a_project_slot_override_reaches_the_firmware
           cargo test -p dagon-cli --bin dagon --locked -- --ignored a_project_override_of_unequal_f401_slots_reaches_the_firmware
           cargo test -p dagon-cli --bin dagon --locked -- --ignored a_project_slot_and_board_pin_override_reaches_the_firmware
+      - name: Build each board package's template right after gen
+        # The node crate starts from the board package's Cargo.lock: a
+        # dependency released since must not reach a crate gen just made.
+        run: |
+          cargo test -p dagon-cli --bin dagon --locked -- --ignored --exact scaffold::tests::new_gen_build_rp2040_hub
+          cargo test -p dagon-cli --bin dagon --locked -- --ignored --exact scaffold::tests::new_gen_build_f401_node
+          cargo test -p dagon-cli --bin dagon --locked -- --ignored new_gen_build_f401_node_with_one_app_slot
       - name: Build each MCU package's template
         run: |
           cargo test -p dagon-cli --bin dagon --locked -- --ignored new_gen_build_rp2040_hub_by_mcu

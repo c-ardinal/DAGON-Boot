@@ -111,6 +111,41 @@ pub(crate) fn lock_own_version(dir: &Path) -> Result<Option<String>, String> {
     Ok(Some(version.to_string()))
 }
 
+/// Whether `dir`'s Cargo.lock is a seed: a lock gen copied from the
+/// package the crate was made from ([`crate::templates::seed_lock`]), with
+/// no entry of the crate itself yet. Its first build resolves without
+/// `--locked`: cargo adds the crate's own entries and keeps every locked
+/// version. A lock with the crate's entry is the developer's, built only
+/// `--locked`.
+pub(crate) fn lock_is_seed(dir: &Path) -> Result<bool, String> {
+    let lock = dir.join("Cargo.lock");
+    let text = match std::fs::read_to_string(&lock) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("cannot read {}: {e}", lock.display())),
+    };
+    let manifest = read_toml(&dir.join("Cargo.toml"))?;
+    let Some(name) = manifest
+        .get("package")
+        .and_then(|p| p.get("name"))
+        .and_then(toml::Value::as_str)
+    else {
+        return Ok(false);
+    };
+    let doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e| format!("{}: {e}", lock.display()))?;
+    let Some(entries) = doc
+        .get("package")
+        .and_then(toml_edit::Item::as_array_of_tables)
+    else {
+        return Ok(false);
+    };
+    Ok(own_entry(entries, name)
+        .map_err(|e| format!("{}: {e}", lock.display()))?
+        .is_none())
+}
+
 /// The index of crate `name`'s own entry among a lock's packages: one
 /// without a `source` (a registry or git package has one) that no other
 /// entry depends on (a path dependency of the same name is depended on).

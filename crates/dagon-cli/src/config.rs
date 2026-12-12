@@ -36,7 +36,8 @@ pub struct ProvisionInputs {
 }
 
 /// How `dagon build` builds one node's application: a cargo package built
-/// for slot A and, when `slot_b_feature` is set, again for slot B.
+/// for slot A and, when `slot_b_feature` is set and the node's MCU
+/// definition gives the app a slot B, again for slot B.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuildInputs {
@@ -47,7 +48,8 @@ pub struct BuildInputs {
     pub bin: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
-    /// Feature that links the application for slot B.
+    /// Feature that links the application for slot B; left unused for a
+    /// node whose MCU definition (overrides applied) gives the app one slot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot_b_feature: Option<String>,
     /// Features of the node's boot crate when `dagon deploy` and the Console

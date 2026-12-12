@@ -707,8 +707,9 @@ fn refresh_manifest(
     let changed = new != text;
     if changed {
         genfs::write(base, &rel_path, new.as_bytes())?;
-        // The lock file pins the old source; the next build writes a new
-        // one (a crate without Cargo.lock is resolved once).
+        // The lock file pins the old source; gen starts the crate again
+        // from its package's lock (`templates::seed_lock`), else the next
+        // build resolves it once.
         let lock = rel.replace("Cargo.toml", "Cargo.lock");
         if genfs::remove(base, &genfs::Rel::new(&lock)?)? {
             out.push(Written {
@@ -724,14 +725,15 @@ fn refresh_manifest(
     Ok(())
 }
 
-/// The template files of node `n` (rendered), or why there are none.
+/// The template files of node `n` (rendered) and the folder of the
+/// package they come from, or why there are none.
 fn node_files(
     reg: &Registry,
     t: &Topology,
     n: &Node,
     src: &DagonSource,
     base: &Path,
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<(Vec<(String, String)>, PathBuf), String> {
     let want = want_of(reg, n);
     // The release's checkout (fetched by cargo) or the local clone: the
     // templates come from the same version the crates depend on.
@@ -748,10 +750,11 @@ fn node_files(
     let hops = hop_placeholders(reg, t, n)?;
     let wiring = wiring_placeholders(reg, t, n);
     let files = template_for(&f.dir).ok_or_else(|| format!("{name} has no project template"))?;
-    files
+    let files = files
         .into_iter()
         .map(|(rel, text)| Ok((rel, render(&text, n, &hops, &wiring, src, base)?)))
-        .collect()
+        .collect::<Result<_, String>>()?;
+    Ok((files, f.dir))
 }
 
 /// What `gen` did, and the nodes it could not generate (with the reason).
@@ -785,7 +788,7 @@ pub fn gen(
             r.skipped.push((n.id.clone(), genfs::link_reason(&link)));
             continue;
         }
-        let files = match node_files(reg, t, n, src, base) {
+        let (files, package) = match node_files(reg, t, n, src, base) {
             Ok(f) => f,
             Err(e) => {
                 r.skipped.push((n.id.clone(), e));
@@ -808,6 +811,8 @@ pub fn gen(
                 _ => write(base, &path, &text, false, &mut r.written)?,
             }
         }
+        // After the manifest: a changed DAGON source removed the old lock.
+        crate::templates::seed_lock(base, &dir, &package, &mut r.written)?;
         let flash = project_board(reg, n).map(|b| b.flash_bytes);
         let regions = reg
             .mcu(&n.mcu)

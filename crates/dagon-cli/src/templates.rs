@@ -170,7 +170,39 @@ pub(crate) fn render_deps(text: &str, src: &DagonSource, base: &Path) -> Result<
 /// package declaring `[package.metadata.dagon] bootcore = "<mcu>"` in the
 /// DAGON source at `root`, as (file, text) with `.tpl` names restored.
 pub(crate) fn boot_template(root: &Path, mcu: &str) -> Option<Vec<(String, String)>> {
-    template_for(&declaring(root, "bootcore", mcu)?)
+    template_for(&boot_package(root, mcu)?)
+}
+
+/// The folder of the package whose template makes the boot crates of
+/// `mcu` ([`boot_template`]).
+pub(crate) fn boot_package(root: &Path, mcu: &str) -> Option<PathBuf> {
+    declaring(root, "bootcore", mcu)
+}
+
+/// Starts the crate gen made at `crate_rel` (project-relative) from the
+/// Cargo.lock of `package`, the package whose template it was made from,
+/// when the crate has none: a crate made from a template builds the
+/// dependency versions its package is built and tested with, not the
+/// newest ones the registry has when it is first resolved (which may need
+/// a newer compiler than the toolchain the template pins). The lock names
+/// the package, not the crate; the first resolution adds the crate's own
+/// entries and keeps every locked version ([`crate::srcver::lock_is_seed`]).
+/// A crate's own lock is never replaced; a package without one seeds
+/// nothing.
+pub(crate) fn seed_lock(
+    base: &Path,
+    crate_rel: &str,
+    package: &Path,
+    out: &mut Vec<Written>,
+) -> Result<(), String> {
+    let rel = format!("{crate_rel}/Cargo.lock");
+    if genfs::checked(base, &genfs::Rel::new(&rel)?)?.exists() {
+        return Ok(());
+    }
+    let Ok(text) = std::fs::read_to_string(package.join("Cargo.lock")) else {
+        return Ok(());
+    };
+    write(base, &rel, &text, false, out)
 }
 
 /// Whether the boot core of `mcu` is a standalone package in the DAGON

@@ -45,6 +45,9 @@ connected; a DAGON project for it (`topology.yaml` as
 #    repo), give the coordinator app the self-check switch, dagon gen hub.
 #    Point [dagon] path in the project's dagon.toml at this repo first.
 python samples/hardware-test/hwt.py sync --project <project> --repo <this repo> --dagon <dagon.exe>
+#    the coordinator on the LCD sample too (it draws the round LCD; its
+#    no-confirm feature is the self-check switch, so its app is not patched)
+python samples/hardware-test/hwt.py sync ... --sample hub=rp2040-round-lcd/app
 
 # 2. every scenario
 python samples/hardware-test/hwt.py run --project <project> --dagon <dagon.exe> --key <secret key file> --port <COMn> [--out <log dir>]
@@ -351,7 +354,10 @@ at every flash step included; `hwt-one-slot.toml` checks it on the boards.
 
 Setup: a copy of the project whose `dagon.toml` leaves app slot B out on
 both MCUs, then `dagon gen` and a first write of every node (their flash
-layout changes):
+layout changes). The `[build.<id>]` tables may keep the `slot_b_feature`
+they were written with: `dagon build` reads from the MCU definition (the
+override applied) that the app has one slot, builds slot A alone and says
+the feature is left unused:
 
 ```toml
 [[mcu_override.rp2040.slot]]

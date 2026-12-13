@@ -28,7 +28,7 @@ use dagon_board_waveshare_rp2040_touch_lcd_1_28 as board;
 use dagon_mcu_rp2040::arm::{led, step};
 use dagon_mcu_rp2040::clock::Setup as Clock;
 use dagon_mcu_rp2040::links::Kind;
-use dagon_mcu_rp2040::node::{always, App};
+use dagon_mcu_rp2040::node::App;
 use dagon_mcu_rp2040::relay::{self, Setup};
 use dagon_mcu_rp2040::watchdog::{now_ms, Guard, Trial};
 use embassy_executor::Executor;
@@ -49,6 +49,11 @@ static GUARD: Guard<TASKS> = Guard::new(
 );
 
 static EXECUTOR_LOW: StaticCell<Executor> = StaticCell::new();
+
+/// Healthy unless built with `no-confirm`.
+fn self_check() -> bool {
+    !cfg!(feature = "no-confirm")
+}
 
 /// The clock this node runs on (wiring.rs, from its board's `[clock]` and
 /// the MCU's `[[app.clock]]`); the PC link needs its USB clock.
@@ -72,7 +77,7 @@ fn main() -> ! {
         },
         // The USB product name the CLI finds the connected node by.
         name: "DAGON hub",
-        app: App::new(always),
+        app: App::new(self_check),
         relay: Default::default(),
     };
     EXECUTOR_LOW.init(Executor::new()).run(|low| {

@@ -181,8 +181,15 @@ fn build_node(
     // what its feature changes, not every dependency.
     let mut slots = vec![('a', b.features.clone())];
     if let Some(f) = &b.slot_b_feature {
-        let feats = b.features.iter().cloned().chain([f.clone()]).collect();
-        slots.push(('b', feats));
+        if app_slot_b(cfg, id)? == Some(false) {
+            log(&format!(
+                "{id}: slot_b_feature \"{f}\" left unused: the MCU definition (with \
+                 dagon.toml's mcu_override) gives the app one slot, so slot A alone is built"
+            ));
+        } else {
+            let feats = b.features.iter().cloned().chain([f.clone()]).collect();
+            slots.push(('b', feats));
+        }
     }
     let link_baud = link_baud(cfg, id)?;
     // The app builds from the node's MCU definition, as its boot stages do
@@ -232,6 +239,23 @@ fn build_node(
         node: id.into(),
         slots: built,
     })
+}
+
+/// Whether node `id`'s MCU definition, the project's overrides applied,
+/// gives the app a slot B: what decides a slot B build, not
+/// `slot_b_feature` alone (a project that leaves app slot B out keeps the
+/// table `dagon gen` wrote with it). `None` without a topology naming the
+/// node.
+pub(crate) fn app_slot_b(cfg: &Config, id: &str) -> Result<Option<bool>, String> {
+    let Some(path) = &cfg.topology else {
+        return Ok(None);
+    };
+    let t = crate::defs::read_topology(cfg, path)?;
+    let Some(n) = t.node(id) else {
+        return Ok(None);
+    };
+    let reg = crate::defs::registry(cfg)?;
+    Ok(Some(crate::values::has_slot_b_link(&reg, &n.mcu)))
 }
 
 /// `b`'s package folder, resolved through symlinks and junctions: inside
@@ -385,8 +409,9 @@ pub(crate) fn cargo_build(
 }
 
 /// DAGON's [`BuildRunner`]: `cargo build --release --locked` in the
-/// package folder. A crate without Cargo.lock yet (just generated) is
-/// resolved once without --locked, and keeps the lock file cargo writes.
+/// package folder. A crate without Cargo.lock yet, or with the lock gen
+/// seeded from its package ([`crate::srcver::lock_is_seed`]), is resolved
+/// once without --locked, and keeps the lock file cargo writes.
 /// A version raised in its Cargo.toml is brought into its own lock entry
 /// first ([`crate::srcver::lock_own_version`]).
 pub(crate) struct Cargo;
@@ -427,7 +452,12 @@ impl BuildRunner for Cargo {
         if let Some(v) = crate::srcver::lock_own_version(dir)? {
             log(&format!("Cargo.lock: the crate's own entry is now {v}"));
         }
-        if dir.join("Cargo.lock").is_file() {
+        if crate::srcver::lock_is_seed(dir)? {
+            log(
+                "Cargo.lock from the package this crate was made from: adding the crate's own \
+                 entries once, every locked version kept; keep the Cargo.lock it writes",
+            );
+        } else if dir.join("Cargo.lock").is_file() {
             cmd.arg("--locked");
         } else {
             log(
@@ -894,6 +924,83 @@ mod tests {
         cfg.pubkey = Some(leak);
         let e = build_nodes(&cfg, &[], &mut |_| {}, &AtomicBool::new(false)).unwrap_err();
         assert!(e.contains("holds a secret key"), "{e}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A crate gen started from its package's Cargo.lock (no entry of the
+    /// crate itself yet) is resolved once without --locked: the crate's
+    /// own entries are added, the package's entries stay, and the next
+    /// build is --locked.
+    #[test]
+    fn a_crate_with_its_packages_lock_adds_its_own_entries_once() {
+        let base = std::env::temp_dir().join(format!("dagon-seeded-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let krate = |name: &str, deps: &str, main: bool| {
+            let d = base.join(name);
+            std::fs::create_dir_all(d.join("src")).unwrap();
+            std::fs::write(
+                d.join("Cargo.toml"),
+                format!(
+                    "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                     [workspace]\n[dependencies]\n{deps}"
+                ),
+            )
+            .unwrap();
+            let (file, text) = if main {
+                ("src/main.rs", "fn main() {}\n")
+            } else {
+                ("src/lib.rs", "")
+            };
+            std::fs::write(d.join(file), text).unwrap();
+        };
+        krate("lib-b", "", false);
+        // The board package, with the lock it is built with.
+        krate("board", "lib-b = { path = \"../lib-b\" }\n", false);
+        let quiet = &AtomicBool::new(false);
+        let out = Command::new("cargo")
+            .args(["metadata", "--format-version", "1", "--offline"])
+            .current_dir(base.join("board"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let seed = std::fs::read_to_string(base.join("board/Cargo.lock")).unwrap();
+        krate("pkg", "lib-b = { path = \"../lib-b\" }\n", true);
+        std::fs::write(base.join("pkg/Cargo.lock"), &seed).unwrap();
+        assert!(crate::srcver::lock_is_seed(&base.join("pkg")).unwrap());
+        let mut cfg = Config {
+            base: base.clone(),
+            ..Config::default()
+        };
+        super::write_test_definition(&base, "pkg", "rp2040");
+        cfg.build.insert(
+            "pkg".into(),
+            BuildInputs {
+                package: PathBuf::from("pkg"),
+                bin: None,
+                features: vec![],
+                slot_b_feature: None,
+                boot_features: vec![],
+            },
+        );
+        let mut lines = Vec::new();
+        let r = build_nodes(&cfg, &[], &mut |l| lines.push(l.to_string()), quiet);
+        assert!(r.is_ok(), "{lines:?}");
+        assert!(lines
+            .iter()
+            .any(|l| l.contains("every locked version kept")));
+        let lock = std::fs::read_to_string(base.join("pkg/Cargo.lock")).unwrap();
+        assert!(lock.contains("name = \"pkg\""), "{lock}");
+        assert!(lock.contains("name = \"lib-b\""), "{lock}");
+        assert!(!crate::srcver::lock_is_seed(&base.join("pkg")).unwrap());
+        let mut again = Vec::new();
+        build_nodes(&cfg, &[], &mut |l| again.push(l.to_string()), quiet).unwrap();
+        assert!(!again
+            .iter()
+            .any(|l| l.contains("every locked version kept")));
         let _ = std::fs::remove_dir_all(&base);
     }
 
